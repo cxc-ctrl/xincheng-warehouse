@@ -50,7 +50,7 @@ export function inventoryGrouping(input:Input){
   const allAssociated=products.every(p=>p.stock_mode==="recipe"&&input.rules.some(r=>r.sales_code===p.code));
   if(allAssociated)continue;
   if(unparsed.length)reason="同前缀有包装数量无法确认的SKU";
-  else if(products.some(p=>/任选|自选|混选|随机|混合|混装|组合|套装/.test(p.name)))reason="包含混合或组合款，需要确认实际发货组成";
+  else if(products.some(p=>/任选|自选|混选|随机|混合|混装|混搭|组合|套装/.test(p.name)))reason="包含混合或组合款，需要确认实际发货组成";
   else if(products.some(p=>p.tracking_enabled===0))reason="包含仅统计销售的SKU";
   else if(products.some(p=>input.rules.some(r=>r.sales_code===p.code)))reason="已有实物关联，保留原规则";
   else if(products.some(p=>p.quantity!=null||p.count_at!=null||used.has(p.code)))reason="已有实盘或独立扣减记录，需核对后合并";

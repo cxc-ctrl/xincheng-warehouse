@@ -6,6 +6,8 @@ import {appendChildSkuImport} from "./child-sku-actions";
 import {PHYSICAL_UNITS} from "./model";
 import {MAX_RECIPE_STOCKS} from "./recipe-limits";
 import {appendCountCost} from "./fulfillment-actions";
+import {recipeSnapshot} from "./inventory-association";
+import type {Product,StockRule} from "./model";
 
 type Validators = {
  str: (v: unknown, max?: number) => string;
@@ -28,6 +30,24 @@ export async function physicalAction(
  }
  if(b.action === "paper_setup"){
   await appendPaperSetup(b,d,scope,now,rid,statements,guard,v);
+  return true;
+ }
+ if(b.action==="mixed_stock_recipe"){
+  if(!Array.isArray(b.recipes)||b.recipes.length!==1||!Array.isArray(b.expected))throw Error("请一次保存一个混搭销售SKU");
+  const recipe=b.recipes[0],code=str(recipe.sales_code);
+  if(!Array.isArray(recipe.items)||recipe.items.length<2)throw Error("混搭SKU至少需要关联两款实物");
+  const product=await d.prepare("SELECT stock_mode,quantity,count_at FROM products WHERE scope=? AND code=?").bind(scope,code).first<Product>();
+  if(!product||product.stock_mode==='direct'&&(product.quantity!=null||product.count_at!=null))throw Error("该SKU已有独立成品库存，请先核对");
+  const current=(await d.prepare("SELECT sales_code,stock_code,per_unit FROM stock_rules WHERE scope=? AND sales_code=?").bind(scope,code).all<StockRule>()).results;
+  const expected=recipeSnapshot([code],current);
+  if(JSON.stringify(b.expected)!==JSON.stringify(expected))throw Error("关联已经变化，请重新打开编辑");
+  const items=expected[0].rules;
+  const unchanged=items.length===recipe.items.length&&items.every(i=>recipe.items.some((r:any)=>r.stock_code===i.stock_code&&r.per_unit===i.per_unit));
+  if(unchanged)return true;
+  const clauses=items.map(()=>"(stock_code=? AND per_unit=?)").join(" OR ");
+  const verified=items.length?` AND (SELECT COUNT(*) FROM stock_rules WHERE scope=? AND sales_code=? AND (${clauses}))=?`:"";
+  statements.push(d.prepare(`SELECT CASE WHEN (SELECT COUNT(*) FROM stock_rules WHERE scope=? AND sales_code=?)=? ${verified} THEN 1 ELSE json('混搭关联已变化') END WHERE ${guard}`).bind(scope,code,items.length,...(items.length?[scope,code,...items.flatMap(i=>[i.stock_code,i.per_unit]),items.length]:[]),scope,rid));
+  await appendPaperSetup({stocks:[],recipes:[{sales_code:code,items:recipe.items}],effective_at:now},d,scope,now,rid,statements,guard,v);
   return true;
  }
  const movement = (code: string, type: string, delta: number, note: string, unit?:string) => {

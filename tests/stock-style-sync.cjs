@@ -27,5 +27,7 @@ const profile=x=>sql.prepare('INSERT INTO product_supply_profiles(scope,code,sou
  const preview=duplicateStockPreview(ps,stocks,rules);assert.equal(preview.length,1);assert.deepEqual(preview[0].stocks.map(x=>x.stock.quantity),[7200,-5000]);assert.equal(preview[0].stocks.flatMap(x=>x.products).length,2);
  assert.equal(duplicateStockPreview(ps.map((p,i)=>i?{...p,name:p.name.replace('横款','竖款')}:p),stocks,rules).length,0);
  const printed=bundle([v('PRINT',20,'9x5.4cm','横款',{supply_mode:'打印定制'})]);await prepareAutoStocks(db,'isolated',printed);assert.equal(printed.warehouse_config.links.length,0);
+ const mixed=bundle([v('HDK-200',200,'27x7cm','混搭',{name:'圣诞冬日杯套-4款混搭-共200个',pack_unit:'个',category:'杯套'})]);
+ const mixedResult=await prepareAutoStocks(db,'isolated',mixed);assert.equal(mixedResult.autoStocks.length,0);assert.equal(mixed.warehouse_config.links.length,0);
  console.log('PASS stock style identity, cross-prefix packages, existing balances, explicit rules, duplicate preview and printing exclusions');
 })().catch(e=>{console.error(e);process.exitCode=1;});

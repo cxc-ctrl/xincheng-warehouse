@@ -8,7 +8,7 @@ import InventorySalesLinks from "./inventory-sales-links";
 import ProductImages from "./product-images";
 import {inventoryImageIndex} from "../lib/inventory-images";
 import {inventoryKey} from "../lib/stocktake";
-type Props={onLoss?:(row:InventoryRow)=>void;onPurchase?:(row:InventoryRow)=>void;rows:InventoryRow[];products:Product[];rules:StockRule[];onExport:(rows:InventoryRow[])=>void;onManageStock:(row:InventoryRow)=>void;onCount:(row:InventoryRow)=>void;onRevoke:(row:InventoryRow)=>void;onEdit:(code:string)=>void;onWarning:(row:InventoryRow,ignored:boolean)=>void;busy:boolean;initialStatus:string;edits:Record<string,string>;setEdits:React.Dispatch<React.SetStateAction<Record<string,string>>>;onAction:(body:Record<string,unknown>,message:string)=>Promise<boolean>;onError:(message:string)=>void;onMessage:(message:string)=>void;onStocktake:()=>void;onAssociate?:(row:InventoryRow)=>void;onCreateStock?:()=>void};
+type Props={mixedCodes?:ReadonlySet<string>;onMixed?:()=>void;onLoss?:(row:InventoryRow)=>void;onPurchase?:(row:InventoryRow)=>void;rows:InventoryRow[];products:Product[];rules:StockRule[];onExport:(rows:InventoryRow[])=>void;onManageStock:(row:InventoryRow)=>void;onCount:(row:InventoryRow)=>void;onRevoke:(row:InventoryRow)=>void;onEdit:(code:string)=>void;onWarning:(row:InventoryRow,ignored:boolean)=>void;busy:boolean;initialStatus:string;edits:Record<string,string>;setEdits:React.Dispatch<React.SetStateAction<Record<string,string>>>;onAction:(body:Record<string,unknown>,message:string)=>Promise<boolean>;onError:(message:string)=>void;onMessage:(message:string)=>void;onStocktake:()=>void;onAssociate?:(row:InventoryRow)=>void;onCreateStock?:()=>void};
 export default function InventoryLedger(props:Props){
  const {rows,products,rules,onExport,onManageStock,onCount,onRevoke,onEdit,onWarning,busy,initialStatus,edits,setEdits,onAction,onError,onMessage,onStocktake,onAssociate,onCreateStock}=props;
  const [search,setSearch]=useState(""),[category,setCategory]=useState("全部品类"),[status,setStatus]=useState("全部状态"),[page,setPage]=useState(1);
@@ -38,7 +38,7 @@ export default function InventoryLedger(props:Props){
       {r.quantity==null?<div className="inventory-pending">待盘点<small>按{r.unit}填写总数</small></div>:<div className={"inventory-quantity"+(r.quantity<0?" negative":"")}><strong>{number(r.quantity)}</strong><span>{r.unit}</span></div>}
       {!!r.ignore_warning&&<small>已忽略预警</small>}
      </td>
-     <td className="inventory-links"><InventorySalesLinks row={r} rules={rules} onEdit={onEdit} busy={busy}/>{r.kind==="physical"&&!r.code.startsWith("DIGIT-")&&onAssociate&&<button className="inventory-link-action" disabled={busy} aria-label={`管理库存关联 ${r.code}`} onClick={()=>onAssociate(r)}><Link2 size={14}/>{r.sales_codes.length?"管理关联":"关联销售规格"}</button>}</td>
+     <td className="inventory-links"><InventorySalesLinks row={r} rules={rules} onEdit={onEdit} busy={busy} mixedCodes={props.mixedCodes} onMixed={props.onMixed}/>{r.kind==="physical"&&!r.code.startsWith("DIGIT-")&&onAssociate&&<button className="inventory-link-action" disabled={busy} aria-label={`管理库存关联 ${r.code}`} onClick={()=>onAssociate(r)}><Link2 size={14}/>{r.sales_codes.length?"管理关联":"关联销售规格"}</button>}</td>
      <td className="numeric inventory-cost">{money(r.cost)}{r.cost!=null&&<small>元 / {r.unit}</small>}</td>
      <td className="inventory-location">{r.location||"—"}</td>
      <td><div className="inventory-row-actions">

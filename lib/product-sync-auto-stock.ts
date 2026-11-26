@@ -5,7 +5,7 @@ type Obj=Record<string,any>;
 const baseName=(s:string)=>s.replace(/[-－\s]*\d+\s*(贴|枚|张|个|件)$/, '').replace(/[-－\s]+$/,'');
 const identity=(v:Obj)=>stockIdentity(v as Parameters<typeof stockIdentity>[0]);
 const compatible=(a:Obj,b:Obj)=>stockSize(a.size||'')===stockSize(b.size||'')&&norm(a.material||'')===norm(b.material||'')&&a.pack_unit===b.pack_unit;
-const ordinary=(v:Obj)=>v.supply_mode==='现货'&&['','待关联'].includes(v.inventory_mode||'')&&!/数字贴|数码贴|任选|自选|混选|随机|混合|混装|组合|套装/.test((v.category||'')+' '+v.name)&&!/SZT-/i.test(v.sku);
+const ordinary=(v:Obj)=>v.supply_mode==='现货'&&['','待关联'].includes(v.inventory_mode||'')&&!/数字贴|数码贴|任选|自选|混选|随机|混合|混装|混搭|组合|套装/.test((v.category||'')+' '+v.name)&&!/SZT-/i.test(v.sku);
 
 export async function prepareAutoStocks(d:D1Database,scope:string,body:Obj){
  const issues:{codes:string[];reason:string}[]=[],autoStocks=new Set<string>(),autoLinks:string[]=[];
@@ -39,7 +39,7 @@ export async function prepareAutoStocks(d:D1Database,scope:string,body:Obj){
   const all=[...catalog.values()].filter(v=>v.supply_mode==='现货'&&identity(v)===key);
   if(all.some(v=>!v.size||!v.material))reason='尺寸或材质未填写';
   else if(all.some(v=>!compatible(v,first)))reason='同款尺寸、材质或库存单位不一致';
-  else if(all.some(v=>/任选|自选|混选|随机|混合|混装|组合|套装|数字贴/.test(v.name)))reason='组合款或数字贴需使用专用库存规则';
+  else if(all.some(v=>/任选|自选|混选|随机|混合|混装|混搭|组合|套装|数字贴/.test(v.name)))reason='组合款或数字贴需使用专用库存规则';
   else if(all.some(v=>body.warehouse_config.links.some((l:Obj)=>l.sku===v.sku)))reason='同款已有前端指定关联，请核对新增包装';
   else if(unlinked.some((v:Obj)=>{const p=products.find(p=>p.code===v.sku);return p&&(p.stock_mode==='direct'||p.quantity!=null||p.count_at!=null||p.tracking_enabled===0);}))reason='已有独立库存或停用设置，保留仓库记录';
   const related=rules.filter(r=>all.some(v=>v.sku===r.sales_code));
