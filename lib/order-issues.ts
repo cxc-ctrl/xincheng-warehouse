@@ -1,4 +1,9 @@
 import type {DigitFulfillment} from './digit-colors';
+import type {OrderLine} from './model';
+
+export function needsDigitShipmentReview(order:Pick<OrderLine,'status'|'fulfillment_mode'|'shipped_qty'>,hasPendingChoice:boolean){
+ return order.status!=='已关闭'&&order.fulfillment_mode!=='print'&&hasPendingChoice&&(order.shipped_qty??0)>0;
+}
 
 export const DIGIT_ISSUE_LABELS=['建议整单打印','缺货','未建对应库存','备注无法识别','规格 / 数量需核对','待盘点','已扣记录待复核','发货方式需核对'] as const;
 export type DigitIssue={label:typeof DIGIT_ISSUE_LABELS[number];tone:'shortage'|'missing'|'unknown'|'review';detail:string};

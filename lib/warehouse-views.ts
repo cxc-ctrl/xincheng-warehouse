@@ -13,6 +13,7 @@ import {readRemarkRules} from './digit-remark-actions';
 import {readNamedPrintRules} from './named-print-actions';
 import {readOrderRefresh} from './order-refresh';
 import {cutoffTime} from './order-policy';
+import {needsDigitShipmentReview} from './order-issues';
 import {buildStockAlerts,type StockAlertSnapshot} from './stock-alerts';
 import type {Purchase} from './purchasing';
 import {warehouseCatalog,inventoryLedger,recipeStock,stockReadiness,summarize,type Product,type PhysicalStock,type StockRule,type OrderLine} from './model';
@@ -55,7 +56,7 @@ export function dashboardSummary(c:{products:Product[];physical:PhysicalStock[];
  const states=warehouse.products.map(p=>stockReadiness(p,bySku.get(p.code)??[],smap)),stats=summarize(products,s.orders,30,now),conflicts=new Set(s.conflicts.map(c=>c.order_key));
  // Exclude digit stickers only from this ranking, before selecting its five rows.
  const digitCodes=new Set([...products.filter(p=>/数字贴|数码贴/.test(p.name+' '+p.category)).map(p=>p.code),...(policy?.variants??[]).flatMap(v=>[v.base_code,v.stock_code])]);
- const reviewOrders=s.orders.filter(o=>o.review===1||o.fulfillment_mode!=='print'&&manualStockCost(o)===null||o.fulfillment_mode!=='print'&&o.digit_status==='pending'&&!o.historical_counted&&(o.shipped_qty??0)>0||conflicts.has(o.key)||cutoffTime(o,pmap.has(o.code)?[pmap.get(o.code)!]:[],c.physical,bySku.get(o.code)??[],s.importTestMode)!=null);
+ const reviewOrders=s.orders.filter(o=>o.review===1||o.fulfillment_mode!=='print'&&manualStockCost(o)===null||needsDigitShipmentReview(o,o.digit_status==='pending'&&!o.historical_counted)||conflicts.has(o.key)||cutoffTime(o,pmap.has(o.code)?[pmap.get(o.code)!]:[],c.physical,bySku.get(o.code)??[],s.importTestMode)!=null);
  const reviews=new Set([...reviewOrders.map(o=>o.key),...(s.importConflicts??[]).map(o=>o.order_key)]).size,unmatchedOrders=s.orders.filter(o=>isUnmatchedOrder(o,pmap)),unmatched=unmatchedOrders.length,orderAttention=new Set([...reviewOrders.map(o=>o.key),...unmatchedOrders.map(o=>o.key),...(s.importConflicts??[]).map(o=>o.order_key)]).size;
  const stockAlerts=buildStockAlerts(c.products,c.physical,c.rules,s.orders,purchases,now,policy);
  return {stockAlerts:{...stockAlerts,otherRows:[],ignoredRows:[],partial:true},skuCount:warehouse.products.length,categories:new Set(warehouse.products.map(p=>p.category)).size,counted:stats.counted,link:states.filter(s=>s.label==='待关联'||s.label==='关联需修复').length,count:states.filter(s=>s.label.includes('盘点')).length,uncounted:uncountedInventory(c.products,c.physical,c.rules,policy?.variants,policy?.conditions).length,excludedUncounted:0,qty:stats.qty,orderCount:s.orders.length,alerts:stockAlerts.rows.length,reviews,unmatched,orderAttention,top:[...stats.sales.entries()].filter(([code,s])=>s.qty>0&&!digitCodes.has(code)).sort((a,b)=>b[1].qty-a[1].qty).slice(0,5).map(([code,s])=>({code,name:pmap.get(code)?.name||code||'未填编码',qty:s.qty})),movements:recent.map(m=>({...m,name:(m.kind==='physical'?smap.get(m.code)?.name:pmap.get(m.code)?.name)||m.code,unit:m.unit||(m.kind==='physical'?smap.get(m.code)?.unit:pmap.get(m.code)?.unit)||''})),asOf:now};

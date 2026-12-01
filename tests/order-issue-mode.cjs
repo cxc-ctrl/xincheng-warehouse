@@ -1,5 +1,5 @@
 const {assert,load,root}=require('./isolated-harness.cjs'),path=require('node:path');
-const {digitOrderIssue}=load(path.join(root,'lib/order-issues.ts'));
+const {digitOrderIssue,needsDigitShipmentReview}=load(path.join(root,'lib/order-issues.ts'));
 const {indexOrderFilters}=load(path.join(root,'lib/order-review-filters.ts'));
 const {remarkColor}=load(path.join(root,'lib/digit-colors.ts'));
 const issue=digitOrderIssue({status:'pending',reason:'商品制作方式已更新，请按当前仓库规则核对'});
@@ -9,4 +9,16 @@ const idx=indexOrderFilters([o],new Map(),new Map([['a',issue]]),new Map([['x',{
 assert.equal(idx.counts.unknown,0);assert.equal(idx.counts.other,1);assert.equal(idx.counts.pending,1);
 assert.equal(remarkColor(o).allocations[0].color,'红底白字');
 assert.equal(digitOrderIssue({status:'pending',reason:'备注包含多种颜色，但各颜色份数不清晰，请核对'}).label,'规格 / 数量需核对');
+const shipped={...o,shipped_qty:1};
+const closed={...shipped,status:'已关闭'};
+assert.equal(needsDigitShipmentReview(shipped,true),true);
+assert.equal(needsDigitShipmentReview(closed,true),false);
+assert.equal(needsDigitShipmentReview({...shipped,fulfillment_mode:'print'},true),false);
+
+const {dashboardSummary}=load(path.join(root,'lib/warehouse-views.ts'));
+const dashboard=(orders,conflicts=[])=>dashboardSummary({products:[],physical:[],rules:[]},{orders,conflicts,importTestMode:false},[]);
+assert.equal(dashboard([{...closed,digit_status:'pending'}]).reviews,0);
+assert.equal(dashboard([{...shipped,digit_status:'pending'}]).reviews,1);
+assert.equal(dashboard([{...closed,review:1,digit_status:'pending'}]).reviews,1);
+assert.equal(dashboard([{...closed,digit_status:'pending'}],[{order_key:'a'}]).reviews,1);
 console.log('PASS fulfillment mode issue classified separately; empty remarks ignore tracking numbers');

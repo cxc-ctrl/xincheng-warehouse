@@ -35,7 +35,7 @@ import {EMPTY_PRINT,printGroup,type PrintData} from '../lib/printing';
 const FreightReconciliation=dynamic(()=>import("./freight-reconciliation"));
 import {EMPTY_FREIGHT,type FreightData} from '../lib/freight-reconciliation';
 import OrderIssue from "./order-issue";
-import {digitOrderIssue} from "../lib/order-issues";
+import {digitOrderIssue,needsDigitShipmentReview} from "../lib/order-issues";
 import "./order-issue.css";
 import OrderReviewFilters from "./order-review-filters";
 import {MAIN_ORDER_FILTERS,EXTRA_ORDER_FILTERS,DEFAULT_ORDER_FILTERS,indexOrderFilters,filterReviewOrders,type OrderFilter} from "../lib/order-review-filters";
@@ -129,7 +129,7 @@ export default function Warehouse(){
  const [reviewKey,setReviewKey]=useState<string|null>(null);
  const [analysisStart,setAnalysisStart]=useState<ReportTab>("sales");
  const reviewing=data.orders.find(o=>o.key===reviewKey);
- const reviewKeys=useMemo(()=>{const pending=new Set(data.digitFulfillments.filter(f=>f.status==='pending'&&!f.historical_counted).map(f=>f.order_key)),conflicts=new Set(data.conflicts.map(c=>c.order_key));return new Set(data.orders.filter(o=>o.review===1||o.fulfillment_mode!=='print'&&manualStockCost(o)===null||o.fulfillment_mode!=="print"&&pending.has(o.key)&&(o.shipped_qty??0)>0||conflicts.has(o.key)||cutoffTime(o,data.products,data.physical,data.rules,data.importTestMode)!=null).map(o=>o.key));},[data.orders,data.digitFulfillments,data.conflicts,data.products,data.physical,data.rules,data.importTestMode]);
+ const reviewKeys=useMemo(()=>{const pending=new Set(data.digitFulfillments.filter(f=>f.status==='pending'&&!f.historical_counted).map(f=>f.order_key)),conflicts=new Set(data.conflicts.map(c=>c.order_key));return new Set(data.orders.filter(o=>o.review===1||o.fulfillment_mode!=='print'&&manualStockCost(o)===null||needsDigitShipmentReview(o,pending.has(o.key))||conflicts.has(o.key)||cutoffTime(o,data.products,data.physical,data.rules,data.importTestMode)!=null).map(o=>o.key));},[data.orders,data.digitFulfillments,data.conflicts,data.products,data.physical,data.rules,data.importTestMode]);
  const digitChoices=useMemo(()=>new Map(data.digitFulfillments.map(f=>[f.order_key,f])),[data.digitFulfillments]);
  const conflictReviews=useMemo(()=>{const conflicts=new Map(data.conflicts.map(c=>[c.order_key,c]));return new Map(data.orders.flatMap(o=>{const c=conflicts.get(o.key);return c?[[o.key,describeOrderConflict(o,c)] as const]:[];}));},[data.orders,data.conflicts]);
  const orderIssues=useMemo(()=>new Map(data.orders.filter(o=>isValid(o.status)&&o.fulfillment_mode!=="print").flatMap(o=>{const issue=digitOrderIssue(digitChoices.get(o.key));return issue?[[o.key,issue] as const]:[];})),[data.orders,digitChoices]);
