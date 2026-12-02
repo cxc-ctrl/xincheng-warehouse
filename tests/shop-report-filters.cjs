@@ -11,4 +11,17 @@ assert.equal(filterSettlements(rows,{...f,start:'2026-11-03'}).length,0);
 assert.equal(filterSettlements(rows,{...f,period:'month'}).length,3);
 assert.equal(filterSettlements(rows,{...f,period:'all'}).length,3);
 assert.equal(scopeProfit(rows[1],'supply'),20);assert.equal(scopeProfit(rows[0],'own'),80);assert.equal(scopeProfit(rows[0],'company'),100);
-console.log('PASS fixed scopes, unassigned isolation, single shop, inclusive China date boundaries, invalid ranges, legacy month and all-time filtering');
+const xhsRows=['XHS','小红书','xiaohongshu','RED'].map((platform,i)=>{
+ const order=row(['own','supply',null,'own'][i],`XHS-${i}`,Date.parse('2026-11-01T12:00:00+08:00'));
+ order.base.lines[0].platform=platform;
+ return order;
+});
+const combined=[...rows,...xhsRows];
+assert.deepEqual(filterSettlements(combined,{...f,scope:'xhs'}),xhsRows);
+assert.deepEqual(filterSettlements(combined,{...f,scope:'own'}),[rows[0]]);
+assert.deepEqual(filterSettlements(combined,{...f,scope:'supply'}),[rows[1]]);
+assert.equal(filterSettlements(combined,f).length,6,'company includes every XHS shop');
+assert.deepEqual(filterSettlements(combined,{...f,scope:'xhs',shop:JSON.stringify(['RED','XHS-3'])}),[xhsRows[3]]);
+assert.deepEqual(filterSettlements(combined,{...f,scope:'xhs',period:'month',month:'2026-11'}),[]);
+assert.equal(scopeProfit(xhsRows[0],'xhs'),100);
+console.log('PASS fixed scopes, independent XHS, unassigned isolation, single shop, inclusive China date boundaries, invalid ranges, legacy month and all-time filtering');

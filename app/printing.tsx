@@ -16,7 +16,30 @@ import {PrintRulesPanel,PrintRuleEditor,MatchPrintRulesForm} from './named-print
 import {monthOf} from '../lib/freight-reconciliation';
 import './printing.css';
 type Action=(b:Record<string,unknown>,message:string)=>Promise<boolean>;
-function OrderItems({lines}:{lines:OrderLine[]}){return <div className="table-scroll"><table><thead><tr><th>整单商品</th><th>SKU编码</th><th>规格 / 备注</th><th>数量</th></tr></thead><tbody>{lines.map(o=><tr key={o.key}><td>{o.title||o.code}</td><td><code>{o.code}</code></td><td>{o.spec}<small>{[o.buyer_remark,o.seller_remark].filter(Boolean).join('；')}</small></td><td>{o.quantity} 份</td></tr>)}</tbody></table></div>;}
+function OrderItems({lines,heading='整单商品'}:{lines:OrderLine[];heading?:string}){return <div className="table-scroll"><table><thead><tr><th>{heading}</th><th>SKU编码</th><th>规格 / 备注</th><th>数量</th></tr></thead><tbody>{lines.map(o=><tr key={o.key}><td>{o.title||o.code}</td><td><code>{o.code}</code></td><td>{o.spec}<small>{[o.buyer_remark,o.seller_remark].filter(Boolean).join('；')}</small></td><td>{o.quantity} 份</td></tr>)}</tbody></table></div>;}
+export function PrintCostEntryForm({lines,job,busy,onAction}:{lines:OrderLine[];job?:PrintJob;busy:boolean;onAction:Action}){
+ const [total,setTotal]=useState(job?.cost_cents==null?'':(job.cost_cents/100).toFixed(2));
+ const [zeroConfirmed,setZeroConfirmed]=useState(false);
+ const amount=total.trim();
+ const zero=amount!==''&&Number(amount)===0;
+ const validCost=/^\d+(?:\.\d{1,2})?$/.test(amount)&&Number(amount)<=1e8&&(!zero||zeroConfirmed);
+ const [first]=lines;
+ if(!first)return null;
+
+ return <form className="print-form" onSubmit={event=>{
+  event.preventDefault();
+  if(busy||!validCost)return;
+  void onAction({action:'print_cost',only_total:true,shop:first.shop,order_id:first.order_id,
+   basis:printBasis(lines),updated_at:job?.updated_at??0,total_cost:amount,confirm_zero_cost:zeroConfirmed},'打印成本已提交并计入核算。');
+ }}>
+  <p className="print-notice">订单 {first.order_id} · {first.shop}</p>
+  <OrderItems lines={lines} heading="打印商品"/>
+  <label>打印商品实际总成本（元）<input required inputMode="decimal" value={total} disabled={busy} onChange={event=>{setTotal(event.target.value);setZeroConfirmed(false);}}/></label>
+  <p className="print-note">填写上面所有打印商品的实际合计成本。现货、打包和快递费用单独核算。</p>
+  {zero&&<label className="confirmation-choice"><input type="checkbox" checked={zeroConfirmed} disabled={busy} onChange={event=>setZeroConfirmed(event.target.checked)}/>确认打印商品总成本为 0 元</label>}
+  <div className="print-form-actions"><button type="submit" className="button primary" disabled={busy||!validCost}><Check size={16}/>提交打印成本</button></div>
+ </form>;
+}
 export function PrintTransferForm({lines,job,hasDeductions,busy,onAction}:{lines:OrderLine[];job?:PrintJob;hasDeductions:boolean;busy:boolean;onAction:Action}){
  const [note,setNote]=useState(job?.note||lines.map(o=>[o.title,o.spec,o.buyer_remark,o.seller_remark].filter(Boolean).join(' · ')).join('；').slice(0,1000)),[confirmed,setConfirmed]=useState(false);
  const [total,setTotal]=useState(job?.cost_cents==null?'':(job.cost_cents/100).toFixed(2)),[zeroConfirmed,setZeroConfirmed]=useState(false),[stockReturned,setStockReturned]=useState(false);
@@ -29,7 +52,7 @@ function CostForm({job,lines,estimate,busy,onAction}:{job:PrintJob;lines:OrderLi
  const [draft,setDraft]=useState({note:job.note,quantity:job.actual_quantity==null?'':String(job.actual_quantity),unit:job.unit,total:job.cost_cents==null?'':(job.cost_cents/100).toFixed(2),at:job.completed_at?localDateTime(job.completed_at):localDateTime()}),[confirmed,setConfirmed]=useState(false),[adopted,setAdopted]=useState(false);
  function adopt(){setDraft({...draft,quantity:String(estimate.sheets),unit:'张',total:estimate.cost_cents==null?'':(estimate.cost_cents/100).toFixed(2)});setAdopted(true);setConfirmed(false);}
  return <form className="print-form" onSubmit={e=>{e.preventDefault();void onAction({action:'print_cost',shop:job.shop,order_id:job.order_id,updated_at:job.updated_at,basis:printBasis(lines),note:draft.note,confirm_cost:true,actual_quantity:draft.quantity===''?null:Number(draft.quantity),unit:draft.unit,total_cost:draft.total,completed_at:draft.at?chinaTime(draft.at):null,...(adopted?{estimate_basis:estimate.basis,estimate_mode:'linked'}:{})},'实际打印成本已保存。');}}>
- <p className="print-notice">订单状态：{PRINT_ORDER_STATUS[printOrderStatus(lines)]}，跟随ERP导入更新；填写成本不会改变发货状态。</p><OrderItems lines={lines}/><EstimateTable estimate={estimate}/><button className="button secondary" type="button" disabled={busy||estimate.sheets==null} onClick={adopt}>填入预计张数与成本</button>{adopted&&<p className="print-note">已填入预计值，请核对实际用纸、损耗及成本后保存。未配置的数据仍需补填。</p>}
+ <p className="print-notice">订单状态：{PRINT_ORDER_STATUS[printOrderStatus(lines)]}，跟随ERP导入更新；填写成本不会改变发货状态。</p><OrderItems lines={lines} heading="打印商品"/><EstimateTable estimate={estimate}/><button className="button secondary" type="button" disabled={busy||estimate.sheets==null} onClick={adopt}>填入预计张数与成本</button>{adopted&&<p className="print-note">已填入预计值，请核对实际用纸、损耗及成本后保存。未配置的数据仍需补填。</p>}
  {printCostNeedsReview(job,lines)&&<p className="print-warning">ERP商品、数量或备注已变化，须重新核对整单实际成本。</p>}
  <div className="print-grid"><label>实际打印数量<input aria-label="实际打印数量" inputMode="numeric" value={draft.quantity} disabled={busy} onChange={e=>setDraft({...draft,quantity:e.target.value})}/></label><label>数量单位<input aria-label="打印数量单位" maxLength={10} required value={draft.unit} disabled={busy} onChange={e=>setDraft({...draft,unit:e.target.value})}/></label><label>打印商品实际总成本（元）<input aria-label="整单实际打印总成本" inputMode="decimal" value={draft.total} disabled={busy} placeholder="含材料、打印、加工及损耗" onChange={e=>setDraft({...draft,total:e.target.value})}/></label><label>成本归属日期<input type="datetime-local" aria-label="打印成本归属日期" value={draft.at} disabled={busy} max={localDateTime()} onChange={e=>setDraft({...draft,at:e.target.value})}/></label></div>
  <label>实际打印说明<textarea aria-label="实际打印说明" required maxLength={1000} rows={3} value={draft.note} disabled={busy} onChange={e=>setDraft({...draft,note:e.target.value})}/></label><p className="print-note">总成本须覆盖此处列出的全部打印商品；同单现货成本、统一打包费和最终快递账单另计。取消后保留已发生的打印成本。修改配置不会重算已确认的实际成本。</p><label className="confirmation-choice"><input type="checkbox" checked={confirmed} disabled={busy} onChange={e=>setConfirmed(e.target.checked)}/>已核对此处打印商品、实际数量及总成本</label><div className="print-form-actions"><button className="button primary" disabled={busy||!confirmed}><Check size={16}/>保存打印数据</button></div></form>;

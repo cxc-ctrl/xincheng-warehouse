@@ -96,10 +96,43 @@ async function saveCost(b:Record<string,any>,d:D1Database,scope:string,now:numbe
  ss.push(d.prepare(`UPDATE print_jobs SET cost_source='manual',note=?,status=?,actual_quantity=?,unit=?,cost_cents=?,actual_weight_g=?,estimate_snapshot=?,completed_at=?,basis=?,needs_review=0,updated_at=? WHERE scope=? AND shop=? AND order_id=? AND ${guard}`).bind(note,status,quantity,unit,cost,weight,snapshot,at??(status==='done'?now:null),printBasis(lines),now,scope,shop,id,scope,rid));
  audit(d,scope,shop,id,'打印成本',JSON.stringify({previous_cost_cents:job.cost_cents,cost_cents:cost,quantity,unit,actual_weight_g:weight,status,note}),now,rid,ss,guard);
 }
+async function saveCostTotal(b:Record<string,any>,d:D1Database,scope:string,now:number,rid:string,ss:D1PreparedStatement[],guard:string){
+ const shop=text(b.shop,'店铺',160),id=text(b.order_id,'订单号',160),args=[scope,shop,id];
+ const job=await d.prepare('SELECT * FROM print_jobs WHERE scope=? AND shop=? AND order_id=?').bind(...args).first<PrintJob>();
+ if((job?.updated_at??0)!==b.updated_at)throw new Error('打印任务已变化，请刷新：'+id);
+ const allLines=(await d.prepare(groupSQL).bind(...args).all<Row>()).results;
+ const choicesSQL=`SELECT f.order_key,f.color,f.updated_at FROM orders o JOIN digit_fulfillments f ON f.scope=o.scope AND f.order_key=o.key
+  WHERE o.scope=? AND o.shop=? AND o.order_id=? AND f.status='print' ORDER BY f.order_key`;
+ const choices=job?[]:(await d.prepare(choicesSQL).bind(...args).all<{order_key:string;color:string;updated_at:number}>()).results;
+ const keys=new Set(choices.map(o=>o.order_key));
+ const lines=job?printJobLines(job,allLines):allLines.filter(o=>keys.has(o.key));
+ const basis=printBasis(lines);
+ if(!lines.length||b.basis!==basis)throw new Error('打印商品或规格已变化，请刷新后重新核对：'+id);
+ const cost=cents(b.total_cost,'打印总成本');
+ if(cost===0&&b.confirm_zero_cost!==true)throw new Error('请确认打印总成本确实为0元');
+ const recordedQuantity=job?.actual_quantity;
+ const hasQuantity=recordedQuantity!=null&&recordedQuantity>0;
+ const quantity=hasQuantity?recordedQuantity:lines.reduce((sum,o)=>sum+o.quantity,0);
+ if(!Number.isSafeInteger(quantity)||quantity<=0||quantity>1e8)throw new Error('实际打印数量不正确');
+ const unit=hasQuantity?job?.unit??'份':'份',note=job?.note??[...new Set(choices.map(o=>o.color).filter(Boolean))].join('、');
+ const updatedAt=Math.max(now,(job?.updated_at??0)+1);
+ guardRows(d,scope,shop,id,allLines,rid,ss,guard);
+ if(job){
+  ss.push(d.prepare(`SELECT CASE WHEN ${guard} AND NOT EXISTS(SELECT 1 FROM print_jobs WHERE scope=? AND shop=? AND order_id=? AND updated_at=? AND accounting_mode=? AND member_keys=? AND basis=? AND needs_review=? AND cost_cents IS ?) THEN json('打印成本已更新，请刷新') ELSE 1 END`).bind(scope,rid,...args,job.updated_at,job.accounting_mode??'whole',job.member_keys??'[]',job.basis,job.needs_review,job.cost_cents));
+  ss.push(d.prepare(`UPDATE print_jobs SET cost_source='manual',status='done',actual_quantity=?,unit=?,cost_cents=?,completed_at=COALESCE(completed_at,?),estimate_snapshot=NULL,basis=?,needs_review=0,updated_at=? WHERE scope=? AND shop=? AND order_id=? AND ${guard}`).bind(quantity,unit,cost,now,basis,updatedAt,...args,scope,rid));
+ }else{
+  const choicesSnapshot=JSON.stringify(choices.map(o=>[o.order_key,o.color,o.updated_at]));
+  ss.push(d.prepare(`SELECT CASE WHEN ${guard} AND (EXISTS(SELECT 1 FROM print_jobs WHERE scope=? AND shop=? AND order_id=?) OR (SELECT json_group_array(json_array(order_key,color,updated_at)) FROM (${choicesSQL}))<>?) THEN json('打印任务已变化，请刷新') ELSE 1 END`).bind(scope,rid,...args,...args,choicesSnapshot));
+  const memberKeys=JSON.stringify(choices.map(o=>o.order_key));
+  ss.push(d.prepare(`INSERT INTO print_jobs(scope,shop,order_id,note,status,actual_quantity,unit,cost_cents,completed_at,basis,created_at,updated_at,accounting_mode,member_keys,cost_source)
+   SELECT ?,?,?,?,'done',?,?,?,?,?,?,?,'sku',?,'manual' WHERE ${guard}`).bind(...args,note,quantity,unit,cost,now,basis,now,updatedAt,memberKeys,scope,rid));
+ }
+ audit(d,scope,shop,id,'打印成本',JSON.stringify({previous_cost_cents:job?.cost_cents??null,cost_cents:cost,quantity,unit,actual_weight_g:job?.actual_weight_g??null,status:'done',note,source:'订单核对'}),now,rid,ss,guard);
+}
 export async function appendPrintingAction(b:Record<string,any>,d:D1Database,scope:string,now:number,rid:string,ss:D1PreparedStatement[],guard:string){
  if(await appendNamedPrintAction(b,d,scope,now,rid,ss,guard))return true;
  if(b.action==='print_transfer'||b.action==='digit_print'){await transfer(b,d,scope,now,rid,ss,guard);return true;}
- if(b.action==='print_cost'){await saveCost(b,d,scope,now,rid,ss,guard);return true;}
+ if(b.action==='print_cost'){if(b.only_total===true)await saveCostTotal(b,d,scope,now,rid,ss,guard);else await saveCost(b,d,scope,now,rid,ss,guard);return true;}
  if(b.action==='print_cost_import'){if(!Array.isArray(b.items)||!b.items.length||b.items.length>5)throw new Error('每批最多导入5笔打印成本');const seen=new Set<string>();for(const item of b.items){const key=JSON.stringify([item.shop,item.order_id]);if(seen.has(key))throw new Error('本批次打印订单重复');seen.add(key);await saveCost(item,d,scope,now,rid,ss,guard);}return true;}
  if(b.action==='print_size_rule'){
   const size=printNumber(b.size_cm,'尺寸'),perSheet=printNumber(b.per_sheet,'每张可印数量',true),cost=printNumber(b.sheet_cost,'每张打印成本'),weight=printNumber(b.sheet_weight_g,'每张重量');

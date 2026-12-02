@@ -12,4 +12,18 @@ assert.equal(describeOrderConflict(base,{payload:'broken'}).category,'conflict_o
 const orders=[base,{...base,key:'B'},{...base,key:'C'},{...base,key:'D'}],conflicts=new Map(orders.map((o,i)=>[o.key,[a,shipped,cost,clock][i]]));
 const idx=indexOrderFilters(orders,new Map(),new Map(),new Map([['SKU',{}]]),new Set(orders.map(o=>o.key)),conflicts);assert.equal(idx.counts.pending,4);assert.equal(idx.counts.other,0);for(const id of ['conflict_after_sale','conflict_shipment','conflict_cost','conflict_time']){assert.equal(idx.counts[id],1);assert.equal(filterReviewOrders(idx.rows,[id],'').length,1);}
 assert.equal(idx.counts.all,4);assert.equal(idx.counts.valid,4);
+const printed={...base,fulfillment_mode:'print',printing_cost:null};
+const printQueue=[
+ printed,{...printed,key:'another-print-sku'},
+ {...printed,order_id:'B',key:'free-print',printing_cost:0},
+ {...printed,order_id:'C',key:'recorded-cost-review',printing_cost:1,printing_needs_review:true},
+ {...printed,order_id:'D',key:'unshipped-print',status:'未发货'},
+ {...printed,order_id:'E',key:'xhs-print',shop:'xhs'},
+ {...base,order_id:'F',key:'stock-missing-cost',cost:null},
+];
+const costs=rows=>indexOrderFilters(rows,new Map(),new Map(),new Map(),new Set());
+assert.equal(costs(printQueue).counts.printCost,2);
+assert.deepEqual(filterReviewOrders(costs(printQueue).rows,['printCost'],'').map(o=>o.key),[printed.key,'xhs-print']);
+const saved=printQueue.map(o=>o.order_id==='A'&&o.key===printed.key?{...o,printing_cost:2.5}:o);
+assert.deepEqual(filterReviewOrders(costs(saved).rows,['printCost'],'').map(o=>o.key),['xhs-print']);
 console.log('PASS per-field before/after, actionable checks, combined shipment/cost, refund-safe wording, malformed payloads, exclusive classification and filter counts');

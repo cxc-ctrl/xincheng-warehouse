@@ -1,0 +1,85 @@
+const {assert,sql,db,load,root,send,data,product,line,imported,qty}=require('./isolated-harness.cjs');
+const {printBasis}=load(root+'/lib/printing.ts');
+const {digitSignature}=load(root+'/lib/digit-colors.ts');
+const {appendPrintingAction}=load(root+'/lib/printing-actions.ts');
+const {buildFreightAnalysis}=load(root+'/lib/freight-reconciliation.ts');
+
+const costBody=(order,items,updated_at,total_cost)=>({action:'print_cost',only_total:true,shop:order.shop,order_id:order.order_id,basis:printBasis(items),updated_at,total_cost});
+const getJob=id=>sql.prepare('SELECT * FROM print_jobs WHERE order_id=?').get(id);
+const snapshot=()=>Object.fromEntries(['orders','products','physical_stocks','order_stocks','movements','digit_fulfillments'].map(table=>[table,sql.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all()]));
+
+(async()=>{
+ const at=Date.now()-60000;
+ const original={...line('EXISTING','PRINT-EXISTING',2,'已发货',at),shipped_at:at+1000};
+ await imported([original]);
+ await send({action:'print_transfer',shop:original.shop,order_id:original.order_id,basis:printBasis([original]),updated_at:0,note:'原打印备注'});
+ sql.prepare('UPDATE print_jobs SET actual_quantity=5,unit=?,actual_weight_g=35,completed_at=? WHERE order_id=?').run('张',at+1000,original.order_id);
+ const existing=getJob(original.order_id);
+ const beforeExisting=snapshot();
+ const current=await send(costBody(original,[original],existing.updated_at,'4.25'));
+ assert.equal(current.orderRefresh.orders[0].printing_cost,4.25);
+ const afterExisting=getJob(original.order_id);
+ assert.equal(afterExisting.status,'done');
+ assert.equal(afterExisting.cost_source,'manual');
+ assert.equal(afterExisting.actual_quantity,5);
+ assert.equal(afterExisting.unit,'张');
+ assert.equal(afterExisting.actual_weight_g,35);
+ assert.equal(afterExisting.completed_at,at+1000);
+ assert.equal(afterExisting.note,'原打印备注');
+ assert.deepEqual(snapshot(),beforeExisting);
+ await send(costBody(original,[original],existing.updated_at,'4.26'),400);
+
+ await product('DIRECT','独立现货',{stock_mode:'direct'});
+ sql.prepare('UPDATE products SET quantity=20,count_at=? WHERE code=?').run(at,'DIRECT');
+ await product('RECIPE','共用现货');
+ await send({action:'physical_product',new_product:true,product:{code:'BOARD',name:'共用库存',unit:'张',cost:0.5}});
+ sql.prepare('UPDATE physical_stocks SET quantity=30,count_at=? WHERE code=?').run(at,'BOARD');
+ await send({action:'stock_rule',sales_codes:['RECIPE'],items:[{stock_code:'BOARD',per_unit:2}],at});
+ const legacy={...line('LEGACY','PRINT-LEGACY',9,'已发货',at+2000),shipped_at:at+3000};
+ const direct={...line('LEGACY','DIRECT',2,'待发货',at+2000),cost:0.2};
+ const recipe={...line('LEGACY','RECIPE',3,'待发货',at+2000),cost:0.5};
+ await imported([legacy,direct,recipe]);
+ sql.prepare("INSERT INTO digit_fulfillments(scope,order_key,status,color,reason,signature,updated_at) VALUES('isolated',?,'print',?,'先前安排打印',?,?)").run(legacy.key,'橙底白字',digitSignature(legacy),at+3000);
+ assert.equal(getJob(legacy.order_id),undefined);
+ const beforeData=await data();
+ const settlement=d=>buildFreightAnalysis(d.orders,d).rows.find(o=>o.order_id==='LEGACY');
+ assert(settlement(beforeData).reasons.includes('打印成本待录入'));
+ await send(costBody(legacy,[legacy,direct],0,'3.20'),400);
+ await send(costBody(legacy,[legacy],0,''),400);
+ await send(costBody(legacy,[legacy],0,'0'),400);
+
+ const legacyCost={...costBody(legacy,[legacy],0,'1.23'),request_id:'legacy-cost'};
+ const stale=[];
+ await appendPrintingAction(legacyCost,db,'isolated',Date.now(),'simulated-race',stale,'NOT EXISTS(SELECT 1 FROM receipts WHERE scope=? AND id=?)');
+ sql.prepare('UPDATE digit_fulfillments SET updated_at=updated_at+1 WHERE order_key=?').run(legacy.key);
+ await assert.rejects(()=>db.batch(stale));
+ assert.equal(getJob(legacy.order_id),undefined,'changed print decisions abort transaction');
+
+ const beforeLegacy=snapshot();
+ const saved=await send(legacyCost);
+ assert.equal((await send(legacyCost)).repeated,true);
+ assert.deepEqual(snapshot(),beforeLegacy);
+ const job=getJob(legacy.order_id);
+ assert.equal(job.accounting_mode,'sku');
+ assert.deepEqual(JSON.parse(job.member_keys),[legacy.key]);
+ assert.equal(job.actual_quantity,9);
+ assert.equal(job.unit,'份');
+ assert.equal(job.note,'橙底白字');
+ const refreshed=new Map(saved.orderRefresh.orders.map(o=>[o.code,o]));
+ assert.equal(refreshed.get('PRINT-LEGACY').printing_cost,1.23);
+ assert.equal(refreshed.get('DIRECT').fulfillment_mode,undefined);
+ assert.equal(refreshed.get('RECIPE').fulfillment_mode,undefined);
+ assert.equal(settlement(await data()).goods,193);
+ assert.equal(sql.prepare("SELECT COUNT(*) n FROM print_events WHERE order_id=? AND action='打印成本'").get(legacy.order_id).n,1);
+
+ const shipped=[direct,recipe].map(o=>({...o,status:'已发货',shipped_at:at+4000}));
+ await imported(shipped);
+ await imported(shipped);
+ assert.equal(sql.prepare('SELECT quantity FROM products WHERE code=?').get('DIRECT').quantity,18);
+ assert.equal(qty('BOARD'),24);
+ assert.equal(getJob(legacy.order_id).cost_cents,123);
+ const zero=await send({...costBody(legacy,[legacy],getJob(legacy.order_id).updated_at,'0'),confirm_zero_cost:true});
+ assert.equal(zero.orderRefresh.orders.find(o=>o.key===legacy.key).printing_cost,0);
+ assert(!settlement(await data()).reasons.includes('打印成本待录入'));
+ console.log('PASS amount-only print costs, metadata retention, atomic legacy decisions, review refresh, retries and stock siblings still deduct');
+})().catch(e=>{console.error(e);process.exitCode=1});

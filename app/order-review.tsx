@@ -6,8 +6,8 @@ import ReplacementShipment from './replacement-shipment';
 import {needsReplacementReview} from '../lib/replacement-review';
 import ManualStockCost from './manual-stock-cost';
 import ProductImages from "./product-images";
-import {PrintTransferForm} from './printing';
-import {printBasis,type PrintJob} from '../lib/printing';
+import {PrintCostEntryForm,PrintTransferForm} from './printing';
+import {printBasis,printJobLines,type PrintJob} from '../lib/printing';
 import type {OrderStock} from '../lib/model';
 import DigitFulfillmentPanel from './digit-fulfillment';
 import './digit-fulfillment.css';
@@ -15,7 +15,7 @@ import {type DigitVariant,type DigitFulfillment} from '../lib/digit-colors';
 import {useState} from 'react';
 import {chinaTime,money,number,time,type OrderLine,type Product,type PhysicalStock,type StockRule} from '../lib/model';
 import {cutoffTime,orderFingerprint,type OrderConflict,type OrderReturn} from '../lib/order-policy';
-export default function OrderReview({orderLines,printJob,orderStocks=[],order,conflict,products,stocks,rules,returns,busy,onAction,ignoreCutoff=false,variants=[],choice}:{orderLines?:OrderLine[];printJob?:PrintJob;orderStocks?:OrderStock[];variants?:DigitVariant[];choice?:DigitFulfillment;order:OrderLine;conflict?:OrderConflict;products:Product[];stocks:PhysicalStock[];rules:StockRule[];returns:OrderReturn[];busy:boolean;ignoreCutoff?:boolean;onAction:(body:Record<string,unknown>,message:string)=>Promise<boolean>}){
+export default function OrderReview({orderLines,printJob,focusPrintCost=false,orderStocks=[],order,conflict,products,stocks,rules,returns,busy,onAction,ignoreCutoff=false,variants=[],choice}:{orderLines?:OrderLine[];printJob?:PrintJob;focusPrintCost?:boolean;orderStocks?:OrderStock[];variants?:DigitVariant[];choice?:DigitFulfillment;order:OrderLine;conflict?:OrderConflict;products:Product[];stocks:PhysicalStock[];rules:StockRule[];returns:OrderReturn[];busy:boolean;ignoreCutoff?:boolean;onAction:(body:Record<string,unknown>,message:string)=>Promise<boolean>}){
  const [returnSets,setReturnSets]=useState('');
  const [shipAt,setShipAt]=useState(''),[returnAt,setReturnAt]=useState(()=>new Date(Date.now()+8*3600000).toISOString().slice(0,19)),[note,setNote]=useState(''),[quantities,setQuantities]=useState<Record<string,string>>({});
  const base={action:'order_review',key:order.key,fingerprint:orderFingerprint(order)},cutoff=cutoffTime(order,products,stocks,rules,ignoreCutoff);
@@ -26,6 +26,11 @@ export default function OrderReview({orderLines,printJob,orderStocks=[],order,co
  const items=(wholePrint||choice?.status==='print')?[]:order.outbound_items?order.outbound_items.map(i=>({...i,unit:i.unit??'份',max:shipped?i.quantity:0})):p?.stock_mode==='recipe'?selected.filter(r=>r.sales_code===order.code).map(r=>({code:r.stock_code,kind:'physical' as const,unit:stocks.find(s=>s.code===r.stock_code)?.unit??'张',max:('quantity' in r&&typeof r.quantity==='number'?r.quantity:shipped*r.per_unit)})):p?[{code:p.code,kind:'product' as const,unit:p.unit,max:shipped}]:[];
  const remaining=items.map(i=>({...i,max:Math.max(0,i.max-returns.filter(r=>r.order_key===order.key&&r.kind===i.kind&&r.code===i.code).reduce((n,r)=>n+r.quantity+(r.damaged??0),0))}));
  const conflictReview=conflict?describeOrderConflict(order,conflict):null;
+ if(focusPrintCost&&!conflict){
+  const printLines=printJob?printJobLines(printJob,allLines):allLines.filter(line=>line.fulfillment_mode==='print');
+  if(!printLines.length)return <p className="note-box">这笔订单没有可填写成本的打印商品，请刷新后再核对。</p>;
+  return <PrintCostEntryForm key={`${order.key}:${printJob?.updated_at??0}`} job={printJob} lines={printLines} busy={busy} onAction={onAction}/>;
+ }
  return <div className="modal-form">
   <div className="selected-sku"><ProductImages product={p||{name:order.title}}/><div><strong>{p?.name||order.title||order.code}</strong><code>{order.code}</code><small>订单 {order.order_id} · {order.shop}</small></div></div>
   {sourceDetails(order)&&<div className="note-box"><p>{sourceReviewText(order)}</p>{!conflict&&!['已发货','已完成'].includes(order.status)&&order.shipped_at&&!sourceDetails(order)?.shipment_confirmed&&<button className="button secondary" disabled={busy} onClick={()=>void onAction({...base,mode:'source_shipment'},'已确认实际出库，按盘点时间处理库存；收到退货再登记入库。')}>确认确实发货，按盘点时间记录出库</button>}</div>}
