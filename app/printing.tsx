@@ -33,6 +33,8 @@ export function PrintCostEntryForm({lines,job,busy,onAction}:{lines:OrderLine[];
    basis:printBasis(lines),updated_at:job?.updated_at??0,total_cost:amount,confirm_zero_cost:zeroConfirmed},'打印成本已提交并计入核算。');
  }}>
   <p className="print-notice">订单 {first.order_id} · {first.shop}</p>
+  {lines.some(o=>o.printing_needs_review)&&<p className="print-warning">订单打印规格或数量有变化，请按实际打印的商品和数量复核金额。</p>}
+  {lines.some(o=>o.status==='已关闭'&&o.shipped_at!=null&&(o.shipped_qty??0)>0)&&<p className="print-note">该订单有发货记录，现已关闭。请填写实际发生的打印成本。</p>}
   <OrderItems lines={lines} heading="打印商品"/>
   <label>打印商品实际总成本（元）<input required inputMode="decimal" value={total} disabled={busy} onChange={event=>{setTotal(event.target.value);setZeroConfirmed(false);}}/></label>
   <p className="print-note">填写上面所有打印商品的实际合计成本。现货、打包和快递费用单独核算。</p>

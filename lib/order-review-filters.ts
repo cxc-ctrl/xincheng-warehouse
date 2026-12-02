@@ -4,7 +4,7 @@ import {manualStockCost} from './manual-stock-cost';
 import {CONFLICT_FILTERS,type ConflictReview} from './order-conflict-review';
 import {orderGroup} from './freight-reconciliation';
 export const MAIN_ORDER_FILTERS=[['all','全部订单'],['print','已安排打印'],['shortage','缺货'],['missing','未建立对应库存'],['unknown','备注无法识别'],['spec','规格 / 数量需核对']] as const;
-export const EXTRA_ORDER_FILTERS=[...CONFLICT_FILTERS,['unmatched','未匹配商品'],['cost','已人工核算'],['printCost','打印成本待填写'],['count','待盘点'],['audit','已扣记录待复核'],['suggest','建议整单打印'],['other','其他待核对'],['pending','全部待核对'],['valid','有效订单']] as const;
+export const EXTRA_ORDER_FILTERS=[...CONFLICT_FILTERS,['unmatched','未匹配商品'],['cost','已人工核算'],['printCost','打印成本待核对'],['count','待盘点'],['audit','已扣记录待复核'],['suggest','建议整单打印'],['other','其他待核对'],['pending','全部待核对'],['valid','有效订单']] as const;
 export type OrderFilter=typeof MAIN_ORDER_FILTERS[number][0]|typeof EXTRA_ORDER_FILTERS[number][0];
 export const DEFAULT_ORDER_FILTERS:OrderFilter[]=['pending'];
 const issueFilter:Record<DigitIssue['label'],OrderFilter>={'缺货':'shortage','未建对应库存':'missing','备注无法识别':'unknown','规格 / 数量需核对':'spec','待盘点':'count','已扣记录待复核':'audit','建议整单打印':'suggest','发货方式需核对':'other'};
@@ -14,14 +14,17 @@ export function toggleOrderFilter(selected:OrderFilter[],key:OrderFilter):OrderF
 }
 export function isUnmatchedOrder(order:OrderLine,known:ReadonlyMap<string,unknown>){return isValid(order.status)&&order.fulfillment_mode!=='print'&&!known.has(order.code)&&manualStockCost(order)==null;}
 export function pendingPrintCostLines(orders:OrderLine[]){
- const candidates=new Map<string,string>(),recorded=new Set<string>();
+ const candidates=new Map<string,string>(),recorded=new Set<string>(),needsReview=new Set<string>();
  for(const o of orders){
   if(o.fulfillment_mode!=='print')continue;
   const group=orderGroup(o);
   if(o.printing_cost!=null)recorded.add(group);
-  if(isValid(o.status)&&!candidates.has(group))candidates.set(group,o.key);
+  if(o.printing_needs_review)needsReview.add(group);
+  const current=candidates.get(group);
+  const shippedBeforeClosure=o.status==='已关闭'&&o.shipped_at!=null&&(o.shipped_qty??0)>0;
+  if((isValid(o.status)||shippedBeforeClosure)&&(current===undefined||o.key<current))candidates.set(group,o.key);
  }
- for(const group of recorded)candidates.delete(group);
+ for(const group of recorded)if(!needsReview.has(group))candidates.delete(group);
  return candidates;
 }
 export function indexOrderFilters(orders:OrderLine[],choices:Map<string,{status:string}>,issues:Map<string,DigitIssue>,known:ReadonlyMap<string,unknown>,reviews:Set<string>,conflicts:ReadonlyMap<string,ConflictReview>=new Map()){

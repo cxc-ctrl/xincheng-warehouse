@@ -28,6 +28,14 @@ const snapshot=()=>Object.fromEntries(['orders','products','physical_stocks','or
  assert.equal(afterExisting.note,'原打印备注');
  assert.deepEqual(snapshot(),beforeExisting);
  await send(costBody(original,[original],existing.updated_at,'4.26'),400);
+ sql.prepare("UPDATE orders SET status='已关闭' WHERE key=?").run(original.key);
+ sql.prepare('UPDATE print_jobs SET needs_review=1 WHERE order_id=?').run(original.order_id);
+ const beforeReview=snapshot();
+ const reviewed=await send(costBody(original,[original],afterExisting.updated_at,'4.26'));
+ assert.equal(reviewed.orderRefresh.orders[0].status,'已关闭');
+ assert.equal(reviewed.orderRefresh.orders[0].printing_cost,4.26);
+ assert.equal(reviewed.orderRefresh.orders[0].printing_needs_review,false);
+ assert.deepEqual(snapshot(),beforeReview);
 
  await product('DIRECT','独立现货',{stock_mode:'direct'});
  sql.prepare('UPDATE products SET quantity=20,count_at=? WHERE code=?').run(at,'DIRECT');

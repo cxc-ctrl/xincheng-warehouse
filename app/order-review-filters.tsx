@@ -20,7 +20,7 @@ export default function OrderReviewFilters({selected,counts,onChange}:{selected:
    <button type="button" data-order-filter="all" aria-pressed={active==='all'} onClick={()=>{onChange(['all']);setOpen(false);}}>全部订单 <b>{counts.all}</b></button>
    <button ref={trigger} type="button" className="order-pending-trigger" aria-expanded={open} aria-controls="order-reason-dropdown" aria-pressed={active!=='all'&&active!=='valid'&&active!=='printCost'} onClick={()=>{if(!open)onChange(['pending']);setOpen(v=>!v);}}>全部待核对 <b>{counts.pending}</b><ChevronDown size={14} aria-hidden="true"/></button>
    <button type="button" data-order-filter="valid" aria-pressed={active==='valid'} onClick={()=>{onChange(['valid']);setOpen(false);}}>有效订单 <b>{counts.valid}</b></button>
-   <button type="button" data-order-filter="printCost" aria-pressed={active==='printCost'} onClick={()=>{onChange(['printCost']);setOpen(false);}}>打印成本待填写 <b>{counts.printCost}</b></button>
+   <button type="button" data-order-filter="printCost" aria-pressed={active==='printCost'} onClick={()=>{onChange(['printCost']);setOpen(false);}}>打印成本待核对 <b>{counts.printCost}</b></button>
   </div>
   {open&&<div className="order-reason-dropdown" id="order-reason-dropdown" role="group" aria-label="选择订单分类">
    {option(['pending','全部待核对'])}
