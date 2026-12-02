@@ -25,7 +25,9 @@ const printQueue=[
 ];
 const costs=rows=>indexOrderFilters(rows,new Map(),new Map(),new Map(),new Set());
 assert.equal(costs(printQueue).counts.printCost,4);
+assert.equal(costs(printQueue).counts.pending,4);
 assert.deepEqual(filterReviewOrders(costs(printQueue).rows,['printCost'],'').map(o=>o.key),[printed.key,'recorded-cost-review','xhs-print','closed-after-shipment']);
+assert.deepEqual(filterReviewOrders(costs(printQueue).rows,['pending'],'').map(o=>o.key),filterReviewOrders(costs(printQueue).rows,['printCost'],'').map(o=>o.key));
 const saved=printQueue.map(o=>o.order_id==='A'&&o.key===printed.key||o.key==='recorded-cost-review'?{...o,printing_cost:2.5,printing_needs_review:false}:o);
 assert.deepEqual(filterReviewOrders(costs(saved).rows,['printCost'],'').map(o=>o.key),['xhs-print','closed-after-shipment']);
 console.log('PASS per-field before/after, actionable checks, combined shipment/cost, refund-safe wording, malformed payloads, exclusive classification and filter counts');

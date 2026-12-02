@@ -1,6 +1,5 @@
 'use client';
 import {isXhsPlatform,filterSettlements,scopeProfit,settlementDate,type ReportScope,type ReportPeriod} from '../lib/shop-report-filters';
-import {pendingPrintCostLines} from '../lib/order-review-filters';
 import {shopSummaries} from '../lib/shop-summary';
 import {Fragment,useMemo,useState} from 'react';
 import {Download} from 'lucide-react';
@@ -10,7 +9,7 @@ import {type FreightData} from '../lib/freight-reconciliation';
 import {downloadXlsx} from '../lib/export-xlsx';
 import './shop-config.css';
 const yuan=(n:number|null)=>money(n==null?null:n/100);
-export default function ShopReport({orders,freightData,shopData,returnKeys=[],onReviewPrintCosts}:{orders:OrderLine[];freightData:FreightData;shopData:ShopData;returnKeys?:string[];onReviewPrintCosts:(keys:string[])=>void}){
+export default function ShopReport({orders,freightData,shopData,returnKeys=[]}:{orders:OrderLine[];freightData:FreightData;shopData:ShopData;returnKeys?:string[]}){
  const [month,setMonth]=useState(localDateTime().slice(0,7)),[team,setTeam]=useState<ReportScope>('company'),[shop,setShop]=useState(''),[search,setSearch]=useState(''),[expanded,setExpanded]=useState<string|null>(null);
  const all=useMemo(()=>shopSettlements(orders,freightData,shopData,returnKeys),[orders,freightData,shopData,returnKeys]);
  const [period,setPeriod]=useState<ReportPeriod>('month'),[start,setStart]=useState(localDateTime().slice(0,7)+'-01'),[end,setEnd]=useState(localDateTime().slice(0,10));
@@ -18,7 +17,6 @@ export default function ShopReport({orders,freightData,shopData,returnKeys=[],on
  const periodLabel=period==='month'?month:period==='range'?start+'至'+end:'全部时间';
  const rows=useMemo(()=>filterSettlements(all,{scope:team,period,month,start,end,shop,search}),[all,team,period,month,start,end,shop,search]);
  const groups=useMemo(()=>shopSummaries(rows,team),[rows,team]),pending=rows.filter(r=>scopeProfit(r,team)==null).length;
- const printCostKeys=useMemo(()=>[...pendingPrintCostLines(rows.flatMap(r=>r.base.lines)).keys()],[rows]);
  const shops=shopData.shopConfigs.filter(s=>team==='company'||(team==='xhs')===isXhsPlatform(s.platform));
  const total=(get:(r:SettlementRow)=>number|null)=>{const known=rows.map(get).filter((n):n is number=>n!=null);return known.length?known.reduce((n,x)=>n+x,0):null;};
  const stats:[string,number|null,string][]=[
@@ -50,8 +48,6 @@ export default function ShopReport({orders,freightData,shopData,returnKeys=[],on
   {(shopData.shopPending.length>0||shopData.shopHeldTotal>0)&&<p className="shop-alert-link">{shopData.shopPending.length}项店铺归属 / 规则待处理，{shopData.shopHeldTotal}条订单因店铺为空暂存。请到左侧“店铺配置”处理，未归属数据不混入任何团队。</p>}
   <div className={'shop-report-stats'+(team==='supply'?' shop-report-supply-stats':'')}>{stats.map(([label,value,hint])=><div key={label}><span>{label}</span><strong>{yuan(value)}</strong><small>{hint}</small></div>)}</div>
   <h4 className="shop-summary-heading">店铺汇总 · {groups.length}家店铺 · {rows.length}单</h4><p className="shop-summary-help">点击店铺展开订单明细。金额仅合计已知费用，未齐项单独标注。</p>
-  {team==='supply'&&rows.length>0&&printCostKeys.length===0&&<p className="shop-summary-help">当前范围没有待核对的打印成本。待补快递费按运单在「快递费用」导入账单。</p>}
-  {printCostKeys.length>0&&<button type="button" className="button secondary small" onClick={()=>onReviewPrintCosts(printCostKeys)}>核对打印成本（{printCostKeys.length}单）</button>}
   <div className="table-scroll shop-report-table"><table><thead><tr><th>店铺 / 编码</th><th>订单数</th><th>净实收</th><th>货品成本</th><th>打包费</th><th>快递费</th>{team==='supply'&&<th>内部结算</th>}<th>当前口径毛利</th><th>操作</th></tr></thead><tbody>{groups.map(g=><Fragment key={g.key}><tr data-shop-summary={g.code}><td><button className="text-btn shop-summary-toggle" aria-expanded={expanded===g.key} onClick={()=>setExpanded(expanded===g.key?null:g.key)}>{expanded===g.key?'▾':'▸'} {g.name}</button><small>{g.platform} · {g.code}</small></td><td>{g.rows.length}单</td>{[g.net,g.goods,g.packing,g.freight,...(team==='supply'?[g.settlement]:[]),g.profit].map((v,i)=><td key={i}>{yuan(v.amount)}{v.missing>0&&<small className="accent">{v.missing}单待补齐 / 核对</small>}</td>)}<td><button className="text-btn" aria-label={(expanded===g.key?'收起':'展开')+g.name+'订单明细'} onClick={()=>setExpanded(expanded===g.key?null:g.key)}>{expanded===g.key?'收起明细':'展开明细'}</button></td></tr>{expanded===g.key&&<tr className="shop-expanded-row"><td colSpan={team==='supply'?9:8}><ShopOrderDetails key={g.key} rows={g.rows} team={team}/></td></tr>}</Fragment>)}</tbody></table></div>
   {!groups.length&&<p className="shop-empty">当前筛选条件下没有订单。</p>}
 
