@@ -15,5 +15,38 @@ const {assert,sql,send,product,imported,data,line,qty}=require('./isolated-harne
  assert.equal(f.status,'print');assert(d.printJobs.some(j=>JSON.parse(j.member_keys||'[]').includes(f.order_key)));
  assert.equal(d.products.find(p=>p.code==='OUT').supply_mode,'打印定制');
  assert.equal(d.products.find(p=>p.code==='IN').supply_mode,'现货');
+ await send({action:'print_rule_save',rule:{id:'transparent-test',name:'透明10cm打印',material:'测试纸',per_sheet:12,print_cost:1.5,updated_at:0},assignments:[{code:'IN',rule_id:'transparent-test',updated_at:0,expected_rule_id:''}],previous_links:[]});
+ const at=Date.now()+1000;
+ const order=(id,remarks={})=>({...line(id,'IN',1,'已发货',at),spec:'透明数字贴直径10厘米1～100各1个',shipped_at:at+200,source_updated_at:at,...remarks});
+ const black=order('BLACK',{seller_remark:'黑圈黑字'});
+ const buyer=order('BUYER',{buyer_remark:'请用红色数字'});
+ const seller=order('SELLER',{seller_remark:'透明底蓝字'});
+ await imported([black,buyer,seller]);
+ d=await data();
+ assert.equal(qty('IN-BOARD'),1998,'only the black order deducts stock');
+ for(const o of [buyer,seller]){
+  const choice=d.digitFulfillments.find(x=>x.order_key===o.key),job=d.printJobs.find(x=>x.order_id===o.order_id);
+  assert.equal(choice.status,'print');
+  assert.match(choice.reason,/数字贴自动转打印/);
+  assert.equal(job.cost_cents,1350);
+ }
+ await imported([{...black,buyer_remark:'改成红字',source_updated_at:at+500}]);
+ d=await data();
+ assert.equal(d.digitFulfillments.find(x=>x.order_key===black.key).status,'pending');
+ assert.equal(qty('IN-BOARD'),1998,'an already shipped black order retains the stock debit');
+ const mixed=order('MIXED',{buyer_remark:'请用红色数字'});
+ const sibling=line('MIXED','OTHER',1,'已发货',at);
+ const fillers=Array.from({length:39},(_,i)=>line('FILL-'+i,'OTHER',1,'待发货',at));
+ await imported([mixed,...fillers,sibling]);
+ d=await data();
+ assert.equal(d.digitFulfillments.find(x=>x.order_key===mixed.key).status,'pending','shared unscoped remark remains pending across import chunks');
+ assert(!d.printJobs.some(x=>x.order_id==='MIXED'));
+ assert.equal(qty('IN-BOARD'),1998);
+ const mixedExplicit=order('MIX-EXPLICIT',{seller_remark:'透明款绿字'});
+ const other=line('MIX-EXPLICIT','OTHER',1,'已发货',at);
+ await imported([mixedExplicit,other]);
+ d=await data();
+ assert.deepEqual(JSON.parse(d.printJobs.find(x=>x.order_id==='MIX-EXPLICIT').member_keys),[mixedExplicit.key]);
+ assert.equal(qty('IN-BOARD'),1998);
  console.log('PASS transparent limits: inside deducts, outside held for printing, quantity untouched outside');
 })().catch(e=>{console.error(e);process.exitCode=1});

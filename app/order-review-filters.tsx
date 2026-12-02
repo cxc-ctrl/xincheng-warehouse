@@ -23,7 +23,7 @@ export default function OrderReviewFilters({selected,counts,onChange}:{selected:
   </div>
   {open&&<div className="order-reason-dropdown" id="order-reason-dropdown" role="group" aria-label="选择订单分类">
    {option(['pending','全部待核对'])}
-   <div className="order-reason-group">{reasons.filter(([id])=>counts[id]>0||selected.includes(id)||['shortage','missing','unknown','spec','printCost'].includes(id)).map(option)}</div>
+   <div className="order-reason-group">{reasons.filter(([id])=>counts[id]>0||selected.includes(id)||['shortage','missing','unknown','spec','missingSku','costReview'].includes(id)).map(option)}</div>
    <div className="order-reason-group"><small>其他订单</small>{option(['unmatched','未匹配商品'])}{option(['print','已安排打印'])}{option(['cost','已人工核算'])}</div>
   </div>}
  </div>;

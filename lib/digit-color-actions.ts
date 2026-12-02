@@ -22,10 +22,10 @@ async function inputs(d:D1Database,scope:string,code?:string){
  ]:[d.prepare('SELECT * FROM physical_stocks WHERE scope=?').bind(scope),d.prepare('SELECT * FROM stock_rules WHERE scope=?').bind(scope),d.prepare('SELECT * FROM digit_stock_variants WHERE scope=?').bind(scope)]);
  return {remarkRules:await readRemarkRules(d,scope),conditions:await readDigitConditions(d,scope),stocks:r[0].results as PhysicalStock[],rules:r[1].results as StockRule[],variants:r[2].results as DigitVariant[]};
 }
-export function saveChoice(d:D1Database,ss:D1PreparedStatement[],scope:string,o:OrderLine,now:number,rid:string,guard:string,status:string,color:string,reason:string,items:DigitItem[],fixedGroups?:string){
+export function saveChoice(d:D1Database,ss:D1PreparedStatement[],scope:string,o:OrderLine,now:number,rid:string,guard:string,status:string,color:string,reason:string,items:DigitItem[],fixedGroups?:string,preserveRoutes=false){
  ss.push(d.prepare(`INSERT INTO digit_fulfillments(scope,order_key,status,color,reason,signature,updated_at) SELECT ?,?,?,?,?,?,? WHERE ${guard} ON CONFLICT(scope,order_key) DO UPDATE SET status=excluded.status,color=excluded.color,reason=excluded.reason,signature=excluded.signature,updated_at=excluded.updated_at`).bind(scope,o.key,status,color,reason,digitSignature(o),now,scope,rid));
  if(fixedGroups!==undefined)ss.push(d.prepare(`UPDATE digit_fulfillments SET fixed_groups=? WHERE scope=? AND order_key=? AND ${guard}`).bind(fixedGroups,scope,o.key,scope,rid));
- ss.push(d.prepare(`DELETE FROM digit_fulfillment_rules WHERE scope=? AND order_key=? AND ${guard}`).bind(scope,o.key,scope,rid));
+ if(!preserveRoutes)ss.push(d.prepare(`DELETE FROM digit_fulfillment_rules WHERE scope=? AND order_key=? AND ${guard}`).bind(scope,o.key,scope,rid));
  for(const r of items)ss.push(d.prepare(`INSERT INTO digit_fulfillment_rules(scope,order_key,sales_code,stock_code,per_unit,allocated_qty) SELECT ?,?,?,?,?,? WHERE ${guard}`).bind(scope,o.key,o.code,r.stock_code,r.per_unit,r.allocated_qty??null,scope,rid));
  // The batch can contain several orders for the same sheet. Check the balance at
  // execution time, after preceding orders, so a stale browser cannot oversell.

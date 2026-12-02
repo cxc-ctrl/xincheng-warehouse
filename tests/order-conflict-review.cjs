@@ -24,10 +24,24 @@ const printQueue=[
  {...printed,order_id:'H',key:'closed-before-shipment',status:'已关闭',shipped_at:null,shipped_qty:0},
 ];
 const costs=rows=>indexOrderFilters(rows,new Map(),new Map(),new Map(),new Set());
-assert.equal(costs(printQueue).counts.printCost,4);
+assert.equal(costs(printQueue).counts.costReview,4);
 assert.equal(costs(printQueue).counts.pending,4);
-assert.deepEqual(filterReviewOrders(costs(printQueue).rows,['printCost'],'').map(o=>o.key),[printed.key,'recorded-cost-review','xhs-print','closed-after-shipment']);
-assert.deepEqual(filterReviewOrders(costs(printQueue).rows,['pending'],'').map(o=>o.key),filterReviewOrders(costs(printQueue).rows,['printCost'],'').map(o=>o.key));
+assert.deepEqual(filterReviewOrders(costs(printQueue).rows,['costReview'],'').map(o=>o.key),[printed.key,'recorded-cost-review','xhs-print','closed-after-shipment']);
+assert.deepEqual(filterReviewOrders(costs(printQueue).rows,['pending'],'').map(o=>o.key),filterReviewOrders(costs(printQueue).rows,['costReview'],'').map(o=>o.key));
 const saved=printQueue.map(o=>o.order_id==='A'&&o.key===printed.key||o.key==='recorded-cost-review'?{...o,printing_cost:2.5,printing_needs_review:false}:o);
-assert.deepEqual(filterReviewOrders(costs(saved).rows,['printCost'],'').map(o=>o.key),['xhs-print','closed-after-shipment']);
+assert.deepEqual(filterReviewOrders(costs(saved).rows,['costReview'],'').map(o=>o.key),['xhs-print','closed-after-shipment']);
+const stock={...base,order_id:'STOCK',key:'missing-warehouse-cost',cost:null};
+const stockCases=[printed,stock,
+ {...stock,key:'zero-erp',cost:0},
+ {...stock,key:'zero-snapshot',unit_cost_snapshot:0},
+ {...stock,key:'stock-pending-route'},
+ {...stock,key:'unmatched',code:'UNKNOWN'},
+ {...stock,key:'not-shipped',status:'待发货'},
+];
+const combined=indexOrderFilters(stockCases,new Map([['stock-pending-route',{status:'pending'}]]),new Map(),
+ new Map([['SKU',{tracking_enabled:1}]]),new Set());
+assert.equal(combined.counts.costReview,2);
+assert.equal(combined.counts.pending,2);
+assert.deepEqual(filterReviewOrders(combined.rows,['costReview'],'').map(o=>o.key),[printed.key,stock.key]);
+assert.deepEqual([...combined.stockCosts],[stock.key]);
 console.log('PASS per-field before/after, actionable checks, combined shipment/cost, refund-safe wording, malformed payloads, exclusive classification and filter counts');

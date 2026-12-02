@@ -11,7 +11,7 @@ import {appendWorkOrderExclusion,readWorkOrderExclusions} from '../../../lib/wor
 import {appendManualStockCost} from '../../../lib/manual-stock-cost-actions';
 import {settleAutomaticPrintCosts} from '../../../lib/automatic-print-cost';
 import {importReadContext} from '../../../lib/import-read-context';
-import {IMPORT_CHUNK_SIZE,IMPORT_TRANSACTION_SIZE} from '../../../lib/import-limits';
+import {IMPORT_CHUNK_SIZE,IMPORT_TRANSACTION_SIZE,markSharedOrderRemarks} from '../../../lib/import-limits';
 import {previewDigitRuleImport,appendDigitRuleImport} from '../../../lib/digit-rule-import';
 import {appendAutoPrintAccounting} from '../../../lib/print-accounting';
 import {ASSOCIATION_ACTIONS,readAssociationRefresh} from '../../../lib/association-refresh';
@@ -22,6 +22,7 @@ import {appendPurchase,readPurchases,readPurchaseDefaults} from '../../../lib/pu
 import {appendDigitConditionAction,readDigitConditions} from '../../../lib/warehouse-digit-conditions';
 import {previewProductSync,appendProductSync,supplyProducts,readProductCenterCosts} from '../../../lib/product-center-sync';
 import {readOrderRefresh,ORDER_REFRESH_ACTIONS} from '../../../lib/order-refresh';
+import {appendMissingOrderSku,matchedOrderSkuKey} from '../../../lib/missing-order-sku';
 import {readPrinting,enrichPrinting,appendPrintingAction} from '../../../lib/printing-actions';
 import {readFreightData,appendFreightAction} from '../../../lib/freight-actions';
 import {readDigitColors,appendDigitAction} from '../../../lib/digit-color-actions';
@@ -67,7 +68,10 @@ async function orderResponse(d:D1Database,scope:string,b:Record<string,any>){
   try{return {printingSettings:{...await readPrinting(d,scope),digitConditions:await readDigitConditions(d,scope)}};}catch{return {refreshRequired:true};}
  }
  if(!ORDER_REFRESH_ACTIONS.has(b.action))return {};
- try{return {orderRefresh:await readOrderRefresh(d,scope,b)};}catch{return {refreshRequired:true};}
+ try{
+  const target=b.action==='order_match_sku'?{key:await matchedOrderSkuKey(d,scope,String(b.key??''))??b.key}:b;
+  return {orderRefresh:await readOrderRefresh(d,scope,target)};
+ }catch{return {refreshRequired:true};}
 }
 async function refreshAutomaticCosts(d:D1Database,scope:string,b:Record<string,any>){
  if(b.action==='import'){await settleAutomaticPrintCosts(d,scope,b.lines);return;}
@@ -93,6 +97,7 @@ export async function POST(req:Request):Promise<Response>{try{
  if(b.action==='shop_page')return json({ok:true,shopData:await readShopData(d,scope,b.page)});
  if(b.action==='print_auto_cost_refresh'){await settleAutomaticPrintCosts(d,scope);return json({ok:true});}
  if(await d.prepare("SELECT id FROM receipts WHERE scope=? AND id=?").bind(scope,rid).first()){await refreshAutomaticCosts(d,scope,b);return json({ok:true,repeated:true,...await orderResponse(d,scope,b),...(b.action==="product"?{productRefresh:await readProductRefresh(d,scope,str(b.product?.code))}:b.action==="product_delete"?await deletedProductResult(d,scope,str(b.code)):{})});}
+ if(b.action==='import'&&Array.isArray(b.lines)&&b.lines.length<=IMPORT_CHUNK_SIZE)b.lines=markSharedOrderRemarks(b.lines);
  // Transport batching only: retain the original 40-row stock transaction boundary.
  // A retry reuses each child receipt, so completed chunks cannot deduct twice.
  if(b.action==='import'&&Array.isArray(b.lines)&&b.lines.length>IMPORT_TRANSACTION_SIZE){
@@ -112,6 +117,8 @@ export async function POST(req:Request):Promise<Response>{try{
  const guard="NOT EXISTS(SELECT 1 FROM receipts WHERE scope=? AND id=?)";
  if(await appendManualStockCost(b,d,scope,user.displayName,now,rid,statements,guard)||await appendManualOutbound(b,d,scope,user.displayName,now,rid,statements,guard)||await appendInventoryEntry(b,d,scope,user.displayName,now,rid,statements,guard)||await appendImportIgnore(b,d,scope,now,rid,statements,guard)||await appendImportConflict(b,d,scope,now,rid,statements,guard,{str,qty,cost,timestamp})||await appendStockLoss(b,d,scope,user.displayName,now,rid,statements,guard)||await appendAlertPolicy(b,d,scope,now,rid,statements,guard)||await appendWorkOrderExclusion(b,d,scope,now,rid,statements,guard)||await appendShopAction(b,d,scope,now,rid,statements,guard,{str,qty,cost,timestamp})||await appendDigitRuleImport(b,d,scope,now,rid,statements,guard)||await appendRemarkRule(b,d,scope,now,rid,statements,guard)||await appendPurchase(b,d,scope,now,rid,statements,guard)||await appendDigitConditionAction(b,d,scope,now,rid,statements,guard)||await appendProductSync(b,d,scope,now,rid,statements,guard)||await appendPrintingAction(b,d,scope,now,rid,statements,guard)||await appendFreightAction(b,d,scope,now,rid,statements,guard)||await appendDigitAction(b,d,scope,now,rid,statements,guard)||await appendCostAction(b,d,scope,now,rid,statements,guard)||await appendAnalyticsAction(b,d,scope,now,rid,statements,guard)){
   // Configuration and its receipt are committed together.
+ }else if(b.action==='order_match_sku'){
+  await appendMissingOrderSku(b,d,scope,user.displayName,now,rid,statements,guard);
  }else if(b.action==="product_delete"){
   await appendProductDelete(b,d,scope,rid,statements,guard);
  }else if(b.action==="import_test_mode"){
@@ -185,7 +192,8 @@ export async function POST(req:Request):Promise<Response>{try{
   d=await importReadContext(d,scope,b.lines);
   for(const row of b.lines)await appendOrderImport(row,d,scope,now,rid,batch,statements,guard,{str,qty,cost,timestamp},false,testMode);
   await appendAutoPrintAccounting(d,scope,b.lines,now,rid,statements,guard);
-  appendShopSnapshots(d,scope,statements,now,rid,guard,b.lines.map((o:OrderLine)=>o.key));
+  const snapshotKeys=await Promise.all(b.lines.map(async (o:OrderLine)=>o.code?o.key:await matchedOrderSkuKey(d,scope,o.key)??o.key));
+  appendShopSnapshots(d,scope,statements,now,rid,guard,snapshotKeys);
   if(testMode)statements.push(d.prepare(`UPDATE warehouse_settings SET active_test_import=0 WHERE scope=? AND ${guard}`).bind(scope,scope,rid));
   statements.push(d.prepare(`UPDATE batches SET total=total+?,valid=valid+?,complete=? WHERE scope=? AND id=? AND ${guard}`).bind(b.lines.length,b.lines.filter((o:OrderLine)=>isValid(o.status)).length,b.final?1:0,scope,batch,scope,rid));
  }else throw new Error("不支持的操作");

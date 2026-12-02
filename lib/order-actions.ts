@@ -2,6 +2,8 @@ import {appendEntryRecord} from './inventory-entry-actions';
 import {sourceDetails,sourceNeedsReview,validateSource} from './order-sources';
 import {ignoredOrderCode,readImportIgnoreRules} from './order-scope';
 import {appendSupplyImport} from './product-center-sync';
+import {appendAutoPrintAccounting} from './print-accounting';
+import {resolveMissingImportSku} from './missing-order-sku';
 import {appendPrintingImport} from './printing-actions';
 import {financeFields,appendOrderFinance} from './freight-actions';
 import {appendDigitImport} from './digit-color-actions';
@@ -24,12 +26,17 @@ function appendShipmentRebase(d:D1Database,ss:D1PreparedStatement[],scope:string
 function guardOrder(d:D1Database,ss:D1PreparedStatement[],scope:string,o:OrderLine,rid:string,guard:string){
  ss.push(d.prepare(`SELECT CASE WHEN ${guard} AND NOT EXISTS(SELECT 1 FROM orders WHERE scope=? AND key=? AND status=? AND quantity=? AND order_time=? AND amount IS ? AND cost IS ? AND shipped_at IS ? AND source_updated_at IS ? AND shipped_qty=? AND cutoff_ack_at IS ? AND buyer_remark=? AND seller_remark=? AND source_details=?) THEN json('订单已更新，请刷新后重试') ELSE 1 END`).bind(scope,rid,scope,o.key,o.status,o.quantity,o.order_time,o.amount,o.cost,o.shipped_at??null,o.source_updated_at??null,o.shipped_qty??0,o.cutoff_ack_at??null,o.buyer_remark??'',o.seller_remark??'',o.source_details??''));
 }
-export async function appendOrderImport(raw:OrderLine,d:D1Database,scope:string,now:number,rid:string,batch:string,ss:D1PreparedStatement[],guard:string,v:Validators,force=false,ignoreCutoff=false,confirmSourceShipment=false,releaseStaged=false){
+export async function appendOrderImport(raw:OrderLine&{shared_order_remarks?:boolean},d:D1Database,scope:string,now:number,rid:string,batch:string,ss:D1PreparedStatement[],guard:string,v:Validators,force=false,ignoreCutoff=false,confirmSourceShipment=false,releaseStaged=false){
  const {str,qty,cost,timestamp}=v;
  if(ignoredOrderCode(raw.code,await readImportIgnoreRules(d,scope)))return;
  if(typeof raw.shop!=="string"||!raw.shop.trim())throw new Error("店铺编码为空，请先在店铺配置的暂存订单中补齐店铺");
- const o:OrderLine={...financeFields(raw),key:str(raw.key,1000),order_id:str(raw.order_id),shop:str(raw.shop),platform:str(raw.platform,30),code:str(raw.code),title:str(raw.title,1000),spec:str(raw.spec,1000),quantity:qty(raw.quantity,false),status:str(raw.status,40),order_time:timestamp(raw.order_time),amount:cost(raw.amount),cost:cost(raw.cost),shipped_at:raw.shipped_at==null?null:timestamp(raw.shipped_at),source_updated_at:raw.source_updated_at==null?null:timestamp(raw.source_updated_at),buyer_remark:raw.buyer_remark===undefined?undefined:str(raw.buyer_remark,4000),seller_remark:raw.seller_remark===undefined?undefined:str(raw.seller_remark,4000),remarks_available:raw.remarks_available===undefined?undefined:raw.remarks_available?1:0};
+ let o:OrderLine={...financeFields(raw),key:str(raw.key,1000),order_id:str(raw.order_id),shop:str(raw.shop),platform:str(raw.platform,30),code:str(raw.code),title:str(raw.title,1000),spec:str(raw.spec,1000),quantity:qty(raw.quantity,false),status:str(raw.status,40),order_time:timestamp(raw.order_time),amount:cost(raw.amount),cost:cost(raw.cost),shipped_at:raw.shipped_at==null?null:timestamp(raw.shipped_at),source_updated_at:raw.source_updated_at==null?null:timestamp(raw.source_updated_at),buyer_remark:raw.buyer_remark===undefined?undefined:str(raw.buyer_remark,4000),seller_remark:raw.seller_remark===undefined?undefined:str(raw.seller_remark,4000),remarks_available:raw.remarks_available===undefined?undefined:raw.remarks_available?1:0};
  if(!o.order_id||o.key!==JSON.stringify([o.shop,o.order_id,o.code||'未填编码:'+o.title+':'+o.spec]))throw new Error('订单明细标识与商家编码不一致');
+ if(!o.code){
+  o=await resolveMissingImportSku(d,scope,o);
+  if(o.code&&ignoredOrderCode(o.code,await readImportIgnoreRules(d,scope)))return;
+  if(!o.code)ss.push(d.prepare(`SELECT CASE WHEN ${guard} AND EXISTS(SELECT 1 FROM order_sku_matches WHERE scope=? AND source_key=?) THEN json('订单已人工关联编码，请重新导入') ELSE 1 END`).bind(scope,rid,scope,o.key));
+ }
  if(!releaseStaged){if(await d.prepare("SELECT 1 FROM import_conflict_groups WHERE scope=? AND order_key=? AND status='pending'").bind(scope,o.key).first()){if(force)throw Error('请先在导入冲突暂存区核对该商品');return;}ss.push(d.prepare(`SELECT CASE WHEN ${guard} AND EXISTS(SELECT 1 FROM import_conflict_groups WHERE scope=? AND order_key=? AND status='pending') THEN json('该商品刚被暂存为冲突，请刷新后核对') ELSE 1 END`).bind(scope,rid,scope,o.key));}
  if(o.shipped_at!=null&&(o.shipped_at<o.order_time||o.shipped_at>now+60000)||o.source_updated_at!=null&&o.source_updated_at>now+60000)throw new Error('发货时间或更新时间无效');
  if(await d.prepare('SELECT 1 FROM work_order_exclusions WHERE scope=? AND shop=? AND order_id=?').bind(scope,o.shop,o.order_id).first())return;
@@ -65,24 +72,24 @@ export async function appendOrderImport(raw:OrderLine,d:D1Database,scope:string,
  const execution=(detail?.shipment_confirmed||releaseStaged&&confirmSourceShipment)&&o.shipped_at&&!isValid(o.status)?{...o,status:'已发货'}:o;
  const awaitingReplacement=!outbound&&!old?.shipped_qty&&isValid(execution.status)&&needsReplacementReview(o);
  const wholePrint=!awaitingReplacement&&!outbound&&await appendPrintingImport(d,scope,execution,old??undefined,now,rid,ss,guard);
- const supply=wholePrint||outbound||awaitingReplacement?{handled:false,cost:undefined}:await appendSupplyImport(d,ss,scope,execution,old??undefined,now,rid,guard,ignoreCutoff);
+ const supply=wholePrint||outbound||awaitingReplacement?{handled:false,cost:undefined}:await appendSupplyImport(d,ss,scope,execution,old??undefined,now,rid,guard,ignoreCutoff,raw.shared_order_remarks===true);
  const digitCost=outbound?outbound.unit_cost:wholePrint||awaitingReplacement?null:supply.handled?supply.cost:await appendDigitImport(d,ss,scope,execution,old??undefined,now,rid,guard,ignoreCutoff);
  const testImport=ignoreCutoff&&isValid(o.status);
  const shipped=Math.max(old?.shipped_qty??0,isValid(execution.status)&&!awaitingReplacement?o.quantity:0),shipAt=outbound&&shipped?Math.max(outbound.fulfilled_at,o.order_time):o.shipped_at??old?.shipped_at??null,stockAt=shipAt??o.order_time;
  const snapshot=wholePrint?null:old?.unit_cost_snapshot??(shipped&&digitCost!==undefined?digitCost:shipped?(await d.prepare(costSql).bind(scope,o.code).first<{value:number|null}>())?.value:null)??null;
- const review=awaitingReplacement||(sourceNeedsReview(o)&&(!old||sourceDetails(old)?.after_sale!==detail?.after_sale||sourceDetails(old)?.status!==detail?.status))||old?.review===1||!!(old?.shipped_qty&&((!isValid(o.status)&&old.status!==o.status)||o.quantity<old.quantity))?1:0;
+ const review=supply.review||awaitingReplacement||(sourceNeedsReview(o)&&(!old||sourceDetails(old)?.after_sale!==detail?.after_sale||sourceDetails(old)?.status!==detail?.status))||old?.review===1||!!(old?.shipped_qty&&((!isValid(o.status)&&old.status!==o.status)||o.quantity<old.quantity))?1:0;
  ss.push(d.prepare(`INSERT INTO orders(scope,key,order_id,shop,platform,code,title,spec,quantity,status,order_time,amount,cost,deducted_qty,review,reset,batch_id,updated_at,shipped_at,source_updated_at,shipped_qty,unit_cost_snapshot,buyer_remark,seller_remark,remarks_available)
- SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,COALESCE((SELECT CASE WHEN stock_mode='direct' AND tracking_enabled=1 AND count_at>=COALESCE(tracking_at,0) AND quantity IS NOT NULL AND (?=1 OR count_at<?) THEN ? ELSE 0 END FROM products WHERE scope=? AND code=?),0),?,0,?,?,?,?,?,?,?,?,?
+ SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,COALESCE((SELECT CASE WHEN ?=1 AND stock_mode='direct' AND tracking_enabled=1 AND count_at>=COALESCE(tracking_at,0) AND quantity IS NOT NULL AND (?=1 OR count_at<?) THEN ? ELSE 0 END FROM products WHERE scope=? AND code=?),0),?,0,?,?,?,?,?,?,?,?,?
  WHERE ${guard}
  ON CONFLICT(scope,key) DO UPDATE SET title=excluded.title,spec=excluded.spec,buyer_remark=excluded.buyer_remark,seller_remark=excluded.seller_remark,remarks_available=excluded.remarks_available,quantity=excluded.quantity,status=excluded.status,order_time=excluded.order_time,amount=excluded.amount,cost=excluded.cost,reset=0,batch_id=excluded.batch_id,updated_at=excluded.updated_at,review=excluded.review,shipped_at=excluded.shipped_at,source_updated_at=COALESCE(excluded.source_updated_at,orders.source_updated_at),shipped_qty=excluded.shipped_qty,unit_cost_snapshot=COALESCE(orders.unit_cost_snapshot,excluded.unit_cost_snapshot),deducted_qty=MAX(orders.deducted_qty,excluded.deducted_qty)`)
- .bind(scope,o.key,o.order_id,o.shop,o.platform,o.code,o.title,o.spec,o.quantity,o.status,o.order_time,o.amount??old?.amount??null,o.cost??old?.cost??null,testImport?1:0,stockAt,outbound?0:shipped,scope,o.code,review,batch,now,shipAt,o.source_updated_at??null,shipped,snapshot,o.buyer_remark,o.seller_remark,Number(o.remarks_available),scope,rid));
+ .bind(scope,o.key,o.order_id,o.shop,o.platform,o.code,o.title,o.spec,o.quantity,o.status,o.order_time,o.amount??old?.amount??null,o.cost??old?.cost??null,wholePrint||supply.holdStock?0:1,testImport?1:0,stockAt,outbound?0:shipped,scope,o.code,review,batch,now,shipAt,o.source_updated_at??null,shipped,snapshot,o.buyer_remark,o.seller_remark,Number(o.remarks_available),scope,rid));
  ss.push(d.prepare(`UPDATE orders SET source_details=? WHERE scope=? AND key=? AND ${guard}`).bind(o.source_details,scope,o.key,scope,rid));
  if(wholePrint)ss.push(d.prepare(`UPDATE orders SET deducted_qty=0,reset=1,unit_cost_snapshot=NULL WHERE scope=? AND key=? AND NOT EXISTS(SELECT 1 FROM print_jobs j WHERE j.scope=orders.scope AND j.shop=orders.shop AND j.order_id=orders.order_id AND j.accounting_mode='sku') AND ${guard}`).bind(scope,o.key,scope,rid));
  // A print line has its own future cost basis; neither ERP cost nor the
  // finished-stock cost snapshot is a confirmed printing cost.
  ss.push(d.prepare(`UPDATE orders SET unit_cost_snapshot=NULL WHERE scope=? AND key=? AND EXISTS(SELECT 1 FROM digit_fulfillments f WHERE f.scope=orders.scope AND f.order_key=orders.key AND f.status='print') AND NOT EXISTS(SELECT 1 FROM print_jobs j WHERE j.scope=orders.scope AND j.shop=orders.shop AND j.order_id=orders.order_id AND j.accounting_mode='sku') AND ${guard}`).bind(scope,o.key,scope,rid));
  if(outbound&&shipped&&!old?.shipped_qty)attachOutboundHistory(d,scope,o,outbound,now,rid,ss,guard);
- if(old&&!outbound&&!testImport&&(old.shipped_at??old.order_time)!==stockAt)appendShipmentRebase(d,ss,scope,o.key,stockAt,shipped,now,rid,guard);
+ if(old&&!outbound&&!testImport&&!wholePrint&&!supply.holdStock&&(old.shipped_at??old.order_time)!==stockAt)appendShipmentRebase(d,ss,scope,o.key,stockAt,shipped,now,rid,guard);
  // A later accepted update must not strand a pending conflict with a stale fingerprint.
  const saved={...o,amount:o.amount??old?.amount??null,cost:o.cost??old?.cost??null,shipped_at:shipAt,source_updated_at:o.source_updated_at??old?.source_updated_at??null,shipped_qty:shipped,cutoff_ack_at:old?.cutoff_ack_at??null};
  ss.push(d.prepare(`UPDATE order_conflicts SET fingerprint=? WHERE scope=? AND order_key=? AND ${guard}`).bind(orderFingerprint(saved),scope,o.key,scope,rid));
@@ -97,7 +104,11 @@ export async function appendOrderReview(b:Record<string,any>,d:D1Database,scope:
   const c=await d.prepare('SELECT * FROM order_conflicts WHERE scope=? AND order_key=?').bind(scope,key).first<OrderConflict>();
   if(!c||c.created_at!==b.conflict_at||c.payload!==b.conflict_payload||c.fingerprint!==orderFingerprint(o))throw new Error('待核对数据已更新，请刷新');
   ss.push(d.prepare(`SELECT CASE WHEN ${guard} AND NOT EXISTS(SELECT 1 FROM order_conflicts WHERE scope=? AND order_key=? AND payload=? AND created_at=?) THEN json('待核对数据已更新，请刷新') ELSE 1 END`).bind(scope,rid,scope,key,c.payload,c.created_at));
-  if(b.mode==='accept')await appendOrderImport(JSON.parse(c.payload),d,scope,now,rid,'人工核对',ss,guard,v,true);
+  if(b.mode==='accept'){
+   const accepted=JSON.parse(c.payload) as OrderLine;
+   await appendOrderImport(accepted,d,scope,now,rid,'人工核对',ss,guard,v,true);
+   await appendAutoPrintAccounting(d,scope,[accepted],now,rid,ss,guard);
+  }
   ss.push(d.prepare(`DELETE FROM order_conflicts WHERE scope=? AND order_key=? AND ${guard}`).bind(scope,key,scope,rid));
   audit((b.mode==='accept'?'采用本次订单数据':'保留原订单数据')+'；原数据 '+orderFingerprint(o)+'；待核对数据 '+c.payload);return;
  }

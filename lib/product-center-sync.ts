@@ -1,4 +1,5 @@
 import {transparentDigitRange} from './transparent-digit-range';
+import {transparentDigitColor} from './transparent-digit-color';
 import {readDigitConditions,guardDigitConditions} from './warehouse-digit-conditions';
 import {prepareAutoStocks,guardAutoStocks} from './product-sync-auto-stock';
 import {appendAutoPrintAccounting} from './print-accounting';
@@ -100,11 +101,30 @@ export async function appendProductSync(b:Obj,d:DB,scope:string,now:number,rid:s
  appendObsoletePrintRuleCleanup(d,scope,replaced,rid,guard,ss);
  return true;
 }
-export async function appendSupplyImport(d:DB,ss:D1PreparedStatement[],scope:string,o:OrderLine,old:OrderLine|undefined,now:number,rid:string,guard:string,ignoreCutoff:boolean){
+type SupplyRouting={handled:boolean;cost:number|null|undefined;holdStock?:boolean;review?:boolean};
+export async function appendSupplyImport(d:DB,ss:D1PreparedStatement[],scope:string,o:OrderLine,old:OrderLine|undefined,now:number,rid:string,guard:string,ignoreCutoff:boolean,sharedOrderRemarks=false):Promise<SupplyRouting>{
  const profile=await d.prepare('SELECT * FROM product_supply_profiles WHERE scope=? AND code=?').bind(scope,o.code).first<Obj>();if(!profile)return {handled:false,cost:undefined};
  const productState=await d.prepare('SELECT tracking_at,cost,stock_mode FROM products WHERE scope=? AND code=?').bind(scope,o.code).first<{tracking_at:number|null;cost:number|null;stock_mode:string}>();
  const cfg=JSON.parse(profile.config),v=cfg.variant;
- const transparent=/^透明\s*\d+(?:\.\d+)?\s*cm数字贴/i.test(v.name||'')?transparentDigitRange(v.name,await readDigitConditions(d,scope),o.spec):null;
+ const isTransparent=/^透明\s*\d+(?:\.\d+)?\s*cm数字贴/i.test(v.name||'');
+ const transparent=isTransparent?transparentDigitRange(v.name,await readDigitConditions(d,scope),o.spec):null;
+ if(isTransparent&&!isPrintOnly(v)&&['现货','现货优先（按条件）'].includes(v.supply_mode)
+    &&(o.buyer_remark||o.seller_remark)&&['待发货','已付款','已发货','已完成'].includes(o.status)){
+  const mixed=sharedOrderRemarks||!!await d.prepare('SELECT 1 FROM orders WHERE scope=? AND shop=? AND order_id=? AND key<>? LIMIT 1').bind(scope,o.shop,o.order_id,o.key).first();
+  const color=transparentDigitColor({...o,title:v.name||o.title},mixed);
+  if(color.status!=='stock'){
+   const previous=await d.prepare('SELECT * FROM digit_fulfillments WHERE scope=? AND order_key=?').bind(scope,o.key).first<DigitFulfillment>();
+   if(previous?.status==='print')return {handled:false,cost:undefined};
+   const consumed=(old?.deducted_qty??0)>0||!!await d.prepare('SELECT 1 FROM order_stocks WHERE scope=? AND order_key=? AND deducted_qty>0').bind(scope,o.key).first();
+   const historical=consumed||(old?.shipped_qty??0)>0||previous?.status==='manual'||!!previous?.fixed_groups;
+   const historicalReason='已扣记录待复核：透明数字贴颜色要求需核对；原扣减保留';
+   const hold=historical||color.status==='pending';
+   ss.push(d.prepare(`SELECT CASE WHEN ${guard} AND (NOT EXISTS(SELECT 1 FROM product_supply_profiles WHERE scope=? AND code=? AND updated_at=?) OR COALESCE((SELECT updated_at FROM digit_fulfillments WHERE scope=? AND order_key=?),0)<>?) THEN json('透明数字贴供货资料已变化，请刷新后重新导入') ELSE 1 END`).bind(scope,rid,scope,o.code,profile.updated_at,scope,o.key,previous?.updated_at??0));
+   if(!historical)ss.push(d.prepare(`SELECT CASE WHEN ${guard} AND EXISTS(SELECT 1 FROM order_stocks WHERE scope=? AND order_key=? AND deducted_qty>0) THEN json('透明数字贴已有库存扣减，请刷新核对') ELSE 1 END`).bind(scope,rid,scope,o.key));
+   saveChoice(d,ss,scope,o,now,rid,guard,hold?'pending':'print',color.color,historical?historicalReason:color.reason,[],undefined,historical);
+   return {handled:true,cost:historical?old?.unit_cost_snapshot??null:null,holdStock:true,review:hold&&!historical};
+  }
+ }
  if(transparent?.outside&&!isPrintOnly(v)){
   const previous=await d.prepare('SELECT status FROM digit_fulfillments WHERE scope=? AND order_key=?').bind(scope,o.key).first<{status:string}>();
   if(previous?.status==='manual'||previous?.status==='print')return {handled:false,cost:undefined};

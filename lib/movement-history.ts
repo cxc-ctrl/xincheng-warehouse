@@ -81,7 +81,7 @@ async function readAuditOrders(d:D1Database,scope:string,q:string,page:number):P
   if(!printing&&cutoffTime(routed,products,stocks,rules,ignoreCutoff)!=null)reasons.push('未提供发货时间，请核对是否已包含在盘点中');
   let status=actual.length?'已记录扣减':'未扣库存',reason='';
   if(printing){status=actual.length?'打印订单 · 有历史扣减':'打印 · 不扣现货';reason='已归入打印；请结合下方流水查看是否有回补或历史扣减。';}
-  else if(!p){reasons.push('销售SKU未建立对应商品');}
+  else if(!p){reasons.push(o.code?'销售SKU未建立对应商品':'ERP明细缺少商家编码，无法关联库存商品');}
   else if(isPrintOnly(p)){reason='商品为打印／定制类型，不扣现货库存';}
   else if(p.tracking_enabled===0){reason='商品设置为仅统计销售，不扣库存';}
   else if(!isValid(o.status)&&!(o.shipped_qty??0)){reason='尚未达到已发货／已完成状态';}
