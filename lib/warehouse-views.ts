@@ -1,6 +1,7 @@
 import {manualStockCost} from './manual-stock-cost';
 import {readHistoricalCountedKeys} from './historical-counted-orders';
-import {isUnmatchedOrder} from './order-review-filters';
+import {isUnmatchedOrder,pendingPrintCostLines} from './order-review-filters';
+import {enrichPrinting,type PrintAccountingJob} from './printing-actions';
 import {uncountedInventory} from './uncounted-inventory';
 import {readAlertPolicy} from './stock-alert-policy';
 import type {AlertDemandContext} from './alert-demand';
@@ -20,7 +21,7 @@ import {warehouseCatalog,inventoryLedger,recipeStock,stockReadiness,summarize,ty
 
 export const WAREHOUSE_VIEWS=['receiving','ignoreRules','dashboard','stockAlerts','products','paper','purchasing','digitRules','history','shops','printing','import','analysis','freightCheck','all','order','inventoryExport'] as const;
 export type WarehouseView=typeof WAREHOUSE_VIEWS[number];
-export type DashboardSummary={stockAlerts:StockAlertSnapshot;skuCount:number;categories:number;counted:number;link:number;count:number;uncounted:number;excludedUncounted?:number;qty:number;orderCount:number;alerts:number;reviews:number;unmatched:number;orderAttention:number;top:{code:string;name:string;qty:number}[];movements:{id:string;code:string;name:string;type:string;delta:number;unit:string;note:string;at:number}[];asOf:number};
+export type DashboardSummary={stockAlerts:StockAlertSnapshot;skuCount:number;categories:number;counted:number;link:number;count:number;uncounted:number;excludedUncounted?:number;qty:number;orderCount:number;alerts:number;reviews:number;costReviews:number;unmatched:number;orderAttention:number;top:{code:string;name:string;qty:number}[];movements:{id:string;code:string;name:string;type:string;delta:number;unit:string;note:string;at:number}[];asOf:number};
 
 async function catalog(d:D1Database,scope:string,images=true){
  const r=await d.batch([d.prepare('SELECT * FROM products WHERE scope=? ORDER BY category,name,code').bind(scope),d.prepare('SELECT * FROM physical_stocks WHERE scope=? ORDER BY name,code').bind(scope),d.prepare('SELECT sales_code,stock_code,per_unit FROM stock_rules WHERE scope=? ORDER BY sales_code,stock_code').bind(scope)]);
@@ -36,19 +37,20 @@ async function digitConfig(d:D1Database,scope:string){return {digitConditions:aw
 async function movements(d:D1Database,scope:string,limit=300){return (await d.prepare('SELECT * FROM movements WHERE scope=? ORDER BY at DESC LIMIT ?').bind(scope,limit).all()).results;}
 // Stock demand and review flags require every order, but not notes, money,
 // freight bills or printing estimate snapshots. Keep actual digit-board routes.
-async function stockOrders(d:D1Database,scope:string){
+async function stockOrders(d:D1Database,scope:string,includePrintCosts=false){
  const r=await d.batch([
   d.prepare("SELECT o.key,o.code,o.shop,o.order_id,o.title,o.spec,o.buyer_remark,o.seller_remark,o.remarks_available,o.quantity,o.status,o.order_time,o.shipped_at,o.shipped_qty,o.review,o.manual_stock_cost_cents,o.manual_stock_cost_basis,o.cutoff_ack_at,o.deducted_qty,CASE WHEN f.status='print' OR (j.order_id IS NOT NULL AND (COALESCE(j.accounting_mode,'whole')!='sku' OR EXISTS(SELECT 1 FROM json_each(j.member_keys) WHERE value=o.key))) THEN 'print' ELSE 'stock' END fulfillment_mode,f.status digit_status FROM orders o LEFT JOIN digit_fulfillments f ON f.scope=o.scope AND f.order_key=o.key LEFT JOIN print_jobs j ON j.scope=o.scope AND j.shop=o.shop AND j.order_id=o.order_id WHERE o.scope=? ORDER BY o.order_time DESC").bind(scope),
   d.prepare("SELECT r.order_key,r.stock_code,1.0*r.per_unit*COALESCE(r.allocated_qty,o.quantity)/o.quantity AS per_unit,COALESCE(r.allocated_qty,o.quantity)*r.per_unit quantity FROM digit_fulfillment_rules r JOIN digit_fulfillments f ON f.scope=r.scope AND f.order_key=r.order_key JOIN orders o ON o.scope=r.scope AND o.key=r.order_key WHERE r.scope=? AND f.status IN('auto','manual')").bind(scope),
   d.prepare('SELECT order_key FROM order_conflicts WHERE scope=?').bind(scope),
   d.prepare('SELECT import_test_mode FROM warehouse_settings WHERE scope=?').bind(scope),
-  d.prepare("SELECT order_key FROM import_conflict_groups WHERE scope=? AND status='pending'").bind(scope)
+  d.prepare("SELECT order_key FROM import_conflict_groups WHERE scope=? AND status='pending'").bind(scope),
+  ...(includePrintCosts?[d.prepare('SELECT shop,order_id,accounting_mode,member_keys,note,status,cost_cents,basis,needs_review FROM print_jobs WHERE scope=?').bind(scope)]:[])
  ]);
  const parts=new Map<string,{stock_code:string;per_unit:number;quantity:number}[]>();
  for(const raw of r[1].results as {order_key:string;stock_code:string;per_unit:number;quantity:number}[]){const {order_key,...item}=raw,a=parts.get(order_key)??[];a.push(item);parts.set(order_key,a);}
  const historical=await readHistoricalCountedKeys(d,scope);
  const orders=(r[0].results as (OrderLine&{digit_status?:string})[]).map(o=>({...o,historical_counted:historical.has(o.key),...(o.digit_status?{stock_items:parts.get(o.key)??[]}:{})}));
- return {orders,conflicts:r[2].results as {order_key:string}[],importConflicts:r[4].results as {order_key:string}[],importTestMode:(r[3].results[0] as {import_test_mode?:number}|undefined)?.import_test_mode===1};
+ return {orders:r[5]?enrichPrinting(orders,r[5].results as PrintAccountingJob[],false):orders,conflicts:r[2].results as {order_key:string}[],importConflicts:r[4].results as {order_key:string}[],importTestMode:(r[3].results[0] as {import_test_mode?:number}|undefined)?.import_test_mode===1};
 }
 export function dashboardSummary(c:{products:Product[];physical:PhysicalStock[];rules:StockRule[]},s:{orders:(OrderLine&{digit_status?:string})[];conflicts:{order_key:string}[];importConflicts?:{order_key:string}[];importTestMode:boolean},recent:any[],now=Date.now(),purchases:Purchase[]=[],policy?:AlertDemandContext):DashboardSummary{
  const smap=new Map(c.physical.map(s=>[s.code,s])),bySku=new Map<string,StockRule[]>();for(const r of c.rules){const a=bySku.get(r.sales_code)??[];a.push(r);bySku.set(r.sales_code,a);}
@@ -57,13 +59,15 @@ export function dashboardSummary(c:{products:Product[];physical:PhysicalStock[];
  // Exclude digit stickers only from this ranking, before selecting its five rows.
  const digitCodes=new Set([...products.filter(p=>/数字贴|数码贴/.test(p.name+' '+p.category)).map(p=>p.code),...(policy?.variants??[]).flatMap(v=>[v.base_code,v.stock_code])]);
  const reviewOrders=s.orders.filter(o=>o.review===1||o.fulfillment_mode!=='print'&&manualStockCost(o)===null||needsDigitShipmentReview(o,o.digit_status==='pending'&&!o.historical_counted)||conflicts.has(o.key)||cutoffTime(o,pmap.has(o.code)?[pmap.get(o.code)!]:[],c.physical,bySku.get(o.code)??[],s.importTestMode)!=null);
- const reviews=new Set([...reviewOrders.map(o=>o.key),...(s.importConflicts??[]).map(o=>o.order_key)]).size,unmatchedOrders=s.orders.filter(o=>isUnmatchedOrder(o,pmap)),unmatched=unmatchedOrders.length,orderAttention=new Set([...reviewOrders.map(o=>o.key),...unmatchedOrders.map(o=>o.key),...(s.importConflicts??[]).map(o=>o.order_key)]).size;
+ const costReviews=pendingPrintCostLines(s.orders);
+ const reviewKeys=new Set([...reviewOrders.map(o=>o.key),...(s.importConflicts??[]).map(o=>o.order_key),...costReviews.values()]);
+ const unmatchedOrders=s.orders.filter(o=>isUnmatchedOrder(o,pmap)),unmatched=unmatchedOrders.length,orderAttention=new Set([...reviewKeys,...unmatchedOrders.map(o=>o.key)]).size;
  const stockAlerts=buildStockAlerts(c.products,c.physical,c.rules,s.orders,purchases,now,policy);
- return {stockAlerts:{...stockAlerts,otherRows:[],ignoredRows:[],partial:true},skuCount:warehouse.products.length,categories:new Set(warehouse.products.map(p=>p.category)).size,counted:stats.counted,link:states.filter(s=>s.label==='待关联'||s.label==='关联需修复').length,count:states.filter(s=>s.label.includes('盘点')).length,uncounted:uncountedInventory(c.products,c.physical,c.rules,policy?.variants,policy?.conditions).length,excludedUncounted:0,qty:stats.qty,orderCount:s.orders.length,alerts:stockAlerts.rows.length,reviews,unmatched,orderAttention,top:[...stats.sales.entries()].filter(([code,s])=>s.qty>0&&!digitCodes.has(code)).sort((a,b)=>b[1].qty-a[1].qty).slice(0,5).map(([code,s])=>({code,name:pmap.get(code)?.name||code||'未填编码',qty:s.qty})),movements:recent.map(m=>({...m,name:(m.kind==='physical'?smap.get(m.code)?.name:pmap.get(m.code)?.name)||m.code,unit:m.unit||(m.kind==='physical'?smap.get(m.code)?.unit:pmap.get(m.code)?.unit)||''})),asOf:now};
+ return {stockAlerts:{...stockAlerts,otherRows:[],ignoredRows:[],partial:true},skuCount:warehouse.products.length,categories:new Set(warehouse.products.map(p=>p.category)).size,counted:stats.counted,link:states.filter(s=>s.label==='待关联'||s.label==='关联需修复').length,count:states.filter(s=>s.label.includes('盘点')).length,uncounted:uncountedInventory(c.products,c.physical,c.rules,policy?.variants,policy?.conditions).length,excludedUncounted:0,qty:stats.qty,orderCount:s.orders.length,alerts:stockAlerts.rows.length,reviews:reviewKeys.size,costReviews:costReviews.size,unmatched,orderAttention,top:[...stats.sales.entries()].filter(([code,s])=>s.qty>0&&!digitCodes.has(code)).sort((a,b)=>b[1].qty-a[1].qty).slice(0,5).map(([code,s])=>({code,name:pmap.get(code)?.name||code||'未填编码',qty:s.qty})),movements:recent.map(m=>({...m,name:(m.kind==='physical'?smap.get(m.code)?.name:pmap.get(m.code)?.name)||m.code,unit:m.unit||(m.kind==='physical'?smap.get(m.code)?.unit:pmap.get(m.code)?.unit)||''})),asOf:now};
 }
 export async function readFastWarehouseView(d:D1Database,scope:string,user:string,view:WarehouseView,key?:string){
  if(view==='dashboard'||view==='stockAlerts'){
-  const c=await catalog(d,scope,false),s=await stockOrders(d,scope),shops=await readShopData(d,scope,0,false);
+  const c=await catalog(d,scope,false),s=await stockOrders(d,scope,view==='dashboard'),shops=await readShopData(d,scope,0,false);
   const purchases=(await d.prepare("SELECT * FROM purchase_orders WHERE scope=? AND status='pending'").bind(scope).all<Purchase>()).results;
   const policy={...await readAlertPolicy(d,scope),...await digitConfig(d,scope)};const context={...policy,variants:policy.digitVariants as DigitVariant[],conditions:policy.digitConditions,remarkRules:policy.digitRemarkRules};
   const common={user,shopPending:shops.shopPending,shopHeldTotal:shops.shopHeldTotal};

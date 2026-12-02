@@ -10,11 +10,31 @@ type Row=OrderLine&{updated_at:number;reset:number};
 const text=(v:unknown,label:string,max=1000)=>{if(typeof v!=='string'||v.length>max)throw new Error(label+'格式或长度不正确');return v.trim();};
 const groupSQL='SELECT * FROM orders WHERE scope=? AND shop=? AND order_id=? ORDER BY key';
 export async function readPrinting(d:D1Database,scope:string):Promise<PrintData>{const r=await d.batch([d.prepare('SELECT * FROM print_catalog WHERE scope=? ORDER BY name,code').bind(scope),d.prepare('SELECT * FROM print_jobs WHERE scope=? ORDER BY created_at DESC').bind(scope),d.prepare('SELECT * FROM print_events WHERE scope=? ORDER BY at DESC LIMIT 100').bind(scope),d.prepare('SELECT * FROM print_paper_settings WHERE scope=?').bind(scope),d.prepare('SELECT * FROM print_size_rules WHERE scope=? ORDER BY size_cm').bind(scope)]);return {digitRemarkRules:await readRemarkRules(d,scope),printCatalog:r[0].results as PrintCatalog[],printJobs:r[1].results as PrintJob[],printEvents:r[2].results as PrintEvent[],printPaperSettings:(r[3].results[0] as PrintPaperSettings|undefined)??EMPTY_PAPER,printSizeRules:r[4].results as PrintSizeRule[],...await readNamedPrintRules(d,scope)};}
-export function enrichPrinting(orders:OrderLine[],jobs:PrintJob[]){const map=new Map(jobs.map(j=>[printGroup(j),j])),lines=new Map<string,OrderLine[]>();for(const o of orders){const k=printGroup(o),a=lines.get(k)??[];a.push(o);lines.set(k,a);}const allocations=new Map<string,number>();for(const [k,all] of lines){const j=map.get(k),group=j?printJobLines(j,all):[];if(group.length&&j?.cost_cents!=null&&j.status==='done'&&!j.needs_review&&j.basis===printBasis(group)){
- const rows=j.cost_source==='rule'&&j.estimate_snapshot?JSON.parse(j.estimate_snapshot).rows as {code:string;cost_cents:number}[]:null;
- if(rows&&rows.reduce((n,r)=>n+r.cost_cents,0)===j.cost_cents){for(const row of rows)for(const [key,value] of allocateCents(row.cost_cents,group.filter(o=>o.code===row.code).map(o=>o.key)))allocations.set(key,value/100);}
- else for(const [key,value] of allocateCents(j.cost_cents,group.map(o=>o.key)))allocations.set(key,value/100);
- }}return orders.map(o=>{const j=map.get(printGroup(o)),group=j?printJobLines(j,lines.get(printGroup(o))!):[];return j&&group.some(line=>line.key===o.key)?{...o,fulfillment_mode:'print' as const,printing_note:j.note,printing_cost:j.cost_cents==null?null:j.cost_cents/100,printing_allocated_cost:allocations.get(o.key)??null,printing_needs_review:printCostNeedsReview(j,group),printing_status:printOrderStatus(group)}:o;});}
+export type PrintAccountingJob=Pick<PrintJob,'shop'|'order_id'|'accounting_mode'|'member_keys'|'note'|'status'|'cost_cents'|'basis'|'needs_review'|'cost_source'|'estimate_snapshot'>;
+export function enrichPrinting<T extends OrderLine>(orders:T[],jobs:PrintAccountingJob[],includeAllocations=true){
+ const jobsByGroup=new Map(jobs.map(job=>[printGroup(job),job])),groups=new Map<string,T[]>();
+ for(const order of orders){
+  const key=printGroup(order);
+  if(!jobsByGroup.has(key))continue;
+  const group=groups.get(key)??[];
+  group.push(order);groups.set(key,group);
+ }
+ const priced=new Map<string,T>();
+ for(const [key,group] of groups){
+  const job=jobsByGroup.get(key)!,members=printJobLines(job,group);
+  if(!members.length)continue;
+  const needsReview=printCostNeedsReview(job,members),status=printOrderStatus(members),cost=job.cost_cents==null?null:job.cost_cents/100;
+  const allocations=new Map<string,number>();
+  if(includeAllocations&&job.cost_cents!=null&&job.status==='done'&&!needsReview){
+   const rows=job.cost_source==='rule'&&job.estimate_snapshot?JSON.parse(job.estimate_snapshot).rows as {code:string;cost_cents:number}[]:null;
+   if(rows&&rows.reduce((n,r)=>n+r.cost_cents,0)===job.cost_cents){
+    for(const row of rows)for(const [orderKey,value] of allocateCents(row.cost_cents,members.filter(o=>o.code===row.code).map(o=>o.key)))allocations.set(orderKey,value/100);
+   }else for(const [orderKey,value] of allocateCents(job.cost_cents,members.map(o=>o.key)))allocations.set(orderKey,value/100);
+  }
+  for(const order of members)priced.set(order.key,{...order,fulfillment_mode:'print',printing_note:job.note,printing_cost:cost,printing_allocated_cost:allocations.get(order.key)??null,printing_needs_review:needsReview,printing_status:status});
+ }
+ return orders.map(order=>priced.get(order.key)??order);
+}
 function audit(d:D1Database,scope:string,shop:string,id:string,action:string,note:string,now:number,rid:string,ss:D1PreparedStatement[],guard:string){ss.push(d.prepare(`INSERT INTO print_events(scope,id,shop,order_id,action,note,at) SELECT ?,?,?,?,?,?,? WHERE ${guard}`).bind(scope,crypto.randomUUID(),shop,id,action,note,now,scope,rid));}
 function guardRows(d:D1Database,scope:string,shop:string,id:string,lines:Row[],rid:string,ss:D1PreparedStatement[],guard:string){ss.push(d.prepare(`SELECT CASE WHEN ${guard} AND (SELECT COUNT(*) FROM orders WHERE scope=? AND shop=? AND order_id=?)<>? THEN json('订单商品已变化，请刷新重试') ELSE 1 END`).bind(scope,rid,scope,shop,id,lines.length));for(const o of lines)ss.push(d.prepare(`SELECT CASE WHEN ${guard} AND NOT EXISTS(SELECT 1 FROM orders WHERE scope=? AND key=? AND updated_at=? AND deducted_qty=? AND reset=?) THEN json('订单已变化，请刷新重试') ELSE 1 END`).bind(scope,rid,scope,o.key,o.updated_at,o.deducted_qty??0,o.reset));}
 async function transfer(b:Record<string,any>,d:D1Database,scope:string,now:number,rid:string,ss:D1PreparedStatement[],guard:string){

@@ -20,12 +20,12 @@ export function printOrderStatus(lines:OrderLine[]):keyof typeof PRINT_ORDER_STA
  if(!lines.length||lines.some(o=>!['待发货','已付款','已发货','已完成'].includes(o.status)))return 'review';
  return lines.every(o=>o.status==='已发货'||o.status==='已完成')?'done':'queued';
 }
-export function printCostNeedsReview(job:PrintJob,lines:OrderLine[]){return job.cost_cents!=null&&(!!job.needs_review||job.basis!==printBasis(lines));}
+export function printCostNeedsReview(job:Pick<PrintJob,'cost_cents'|'needs_review'|'basis'>,lines:OrderLine[]){return job.cost_cents!=null&&(!!job.needs_review||job.basis!==printBasis(lines));}
 export const printGroup=(o:Pick<OrderLine,'shop'|'order_id'>)=>JSON.stringify([o.shop,o.order_id]);
 export function printLineBasis(o:OrderLine){return JSON.stringify([o.key,o.code,o.title,o.spec,o.quantity,o.buyer_remark??'',o.seller_remark??'']);}
 export function printBasis(lines:OrderLine[]){return JSON.stringify([...lines].sort((a,b)=>a.key.localeCompare(b.key)).map(printLineBasis));}
 /** Legacy jobs cover the whole order; automatic accounting covers explicit SKU lines. */
-export function printJobLines(job:PrintJob,lines:OrderLine[]){
+export function printJobLines<T extends OrderLine>(job:Pick<PrintJob,'accounting_mode'|'member_keys'>,lines:T[]){
  if(job.accounting_mode!=='sku')return lines;
  const keys=new Set<string>(JSON.parse(job.member_keys||'[]'));return lines.filter(o=>keys.has(o.key));
 }

@@ -14,13 +14,27 @@ function baseline(d,now){const smap=new Map(d.physical.map(s=>[s.code,s])),ps=d.
  sql.prepare("UPDATE digit_fulfillment_rules SET allocated_qty=1 WHERE scope='isolated' AND order_key IN(SELECT key FROM orders WHERE order_id='stock')").run();
  let full=await data();const lines=full.orders.filter(o=>o.order_id==='print');await send({action:'print_transfer',shop:'isolated',order_id:'print',basis:printBasis(lines),updated_at:0,note:'打印',quick:true});
  full=await data();const snapshot=JSON.stringify(full),dashboard=await get('dashboard'),lean=await get('products'),now=dashboard.dashboard.asOf;
- const expected=baseline(full,now);delete expected.alerts;expected.top=expected.top.filter(r=>r.code!=='SALE');const actual=Object.fromEntries(Object.keys(expected).map(k=>[k,dashboard.dashboard[k]]));assert.deepEqual(actual,expected);assert(dashboard.dashboard.stockAlerts.rows.some(r=>r.code==='BOARD'&&r.quantity===98&&r.fixedMinimum===200),'Dashboard uses the configured sheet minimum, not the obsolete sales forecast');assert(!dashboard.dashboard.top.some(r=>r.code==='SALE'),'Digit stickers remain outside hot SKU ranking');
+ const expected=baseline(full,now);delete expected.alerts;expected.top=expected.top.filter(r=>r.code!=='SALE');expected.reviews++;
+ const actual=Object.fromEntries(Object.keys(expected).map(k=>[k,dashboard.dashboard[k]]));assert.deepEqual(actual,expected);
+ assert.equal(dashboard.dashboard.costReviews,1,'missing print cost appears in dashboard review');
+ assert(dashboard.dashboard.stockAlerts.rows.some(r=>r.code==='BOARD'&&r.quantity===98&&r.fixedMinimum===200),'Dashboard uses the configured sheet minimum, not the obsolete sales forecast');assert(!dashboard.dashboard.top.some(r=>r.code==='SALE'),'Digit stickers remain outside hot SKU ranking');
  assert(!dashboard.products&&!dashboard.orders&&!dashboard.printJobs);assert(Buffer.byteLength(JSON.stringify(dashboard))<15000);
  for(const o of lean.orders){const old=full.orders.find(x=>x.key===o.key);assert.equal(o.fulfillment_mode,old.fulfillment_mode||'stock');assert.deepEqual(o.stock_items,old.stock_items);}
  assert(!lean.printJobs&&!lean.freightBills&&!lean.shopAssignments);assert.equal(lean.products.length,full.products.length);
  const one=await get('order',full.orders.find(o=>o.order_id==='review').key);assert(one.orderRefresh.orders.every(o=>o.order_id==='review'));assert(one.digitVariants.length>0);
  for(const view of ['paper','purchasing','digitRules','history','shops','import','printing','analysis','freightCheck','inventoryExport'])await get(view);
  assert.equal(JSON.stringify(await data()),snapshot,'read-only page loading cannot change cost snapshots, stock, orders or events');
+ const printJob=full.printJobs.find(j=>j.order_id==='print');
+ await send({action:'print_cost',only_total:true,shop:'isolated',order_id:'print',basis:printBasis(lines),updated_at:printJob.updated_at,total_cost:0,confirm_zero_cost:true});
+ const resolved=(await get('dashboard')).dashboard;
+ assert.equal(resolved.costReviews,0,'confirmed zero is a valid cost');
+ assert.equal(resolved.reviews,dashboard.dashboard.reviews-1);
+ sql.prepare("UPDATE print_jobs SET basis='outdated' WHERE order_id='print'").run();
+ sql.prepare("UPDATE orders SET review=1 WHERE order_id='print'").run();
+ const stale=(await get('dashboard')).dashboard;
+ assert.equal(stale.costReviews,1,'obsolete basis requires cost review');
+ assert.equal(stale.reviews,dashboard.dashboard.reviews,'cost and existing review on the same line are counted once');
+ assert.equal(stale.orderAttention,dashboard.dashboard.orderAttention);
  const bad=await route.GET(new Request('http://isolated.test/api/warehouse?view=wrong'));assert.equal(bad.status,400);
  console.log('PASS: dashboard parity, shared/digit/direct/print routes, scoped order review, all module views, small summary and read-only data invariance');
 })();
