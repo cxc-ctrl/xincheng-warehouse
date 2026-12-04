@@ -6,7 +6,7 @@ import type {Purchase} from './purchasing';
 import {buildAlertDemand,type AlertDemandContext} from './alert-demand';
 import {DEFAULT_ALERT_SETTINGS,type AlertSettings} from './stock-alert-policy';
 export type AlertReason='negative'|'zero'|'pack'|'minimum'|'forecast';
-export const ALERT_REASONS:Record<AlertReason,string>={negative:'负库存待核对',zero:'已缺货',pack:'部分销售规格不足',minimum:'低于数量底线',forecast:'销量预警'};
+export const ALERT_REASONS:Record<AlertReason,string>={negative:'缺货待补',zero:'已缺货',pack:'部分销售规格不足',minimum:'低于数量底线',forecast:'销量预警'};
 export type StockAlert=InventoryRow&{stage:'review'|'restock';priority:'review'|'urgent'|'attention'|'normal'|'uncounted';reasons:{kind:AlertReason;text:string}[];usage:number;recent:number;daily:number;accelerating:boolean;largeOrder:boolean;cover:number|null;availableSales:string[];pendingQuantity:number;pendingCount:number;purchaseUnitIssues:number;fixedMinimum:number;forecastMinimum:number;suggested:number;ignored:boolean;ignoreUntil:number|null;ignoreVersion:number};
 export type StockAlertSnapshot={partial?:boolean;asOf:number;rows:StockAlert[];ignoredRows:StockAlert[];otherRows:StockAlert[];review:number;restock:number;urgent:number;attention:number;uncounted:number;observedDays:number;predictionNote:string;settings:AlertSettings;reference:{source:string;start:number;end:number;valid:number;matched:number;unresolved:number;printed:number;unresolvedCodes:string[]}};
 export const alertKey=(r:Pick<InventoryRow,'kind'|'code'>)=>JSON.stringify([r.kind,r.code]);
@@ -33,7 +33,7 @@ export function buildStockAlerts(products:Product[],stocks:PhysicalStock[],rules
   const accelerating=demand.days>=7&&(t?.activeDays.size??0)>=3&&shortAverage>average*1.25,daily=accelerating?shortAverage:average;
   const fixedMinimum=Math.max(row.unit==='张'?settings.sheetMinimum:row.unit==='贴'?settings.stickerMinimum:0,row.minimum||0),forecastMinimum=Math.ceil(daily*(settings.leadDays+settings.bufferDays)),minimum=Math.max(fixedMinimum,forecastMinimum),q=row.quantity;
   const cover=q==null||!daily?null:Math.max(0,q)/daily,reasons:StockAlert['reasons']=[];
-  if(q!=null){if(q<0)reasons.push({kind:'negative',text:'库存为负，请核对盘点和扣减。'});else{
+  if(q!=null){if(q<0)reasons.push({kind:'negative',text:`尚缺 ${Math.abs(q).toLocaleString('zh-CN')} ${row.unit}，到货入库后自动冲抵。`});else{
    if(q===0)reasons.push({kind:'zero',text:'当前库存为0。'});
    if(q>0&&row.blocked_codes.length)reasons.push({kind:'pack',text:`有${row.blocked_codes.length}个关联销售规格不足一份。`});
    if(q<fixedMinimum)reasons.push({kind:'minimum',text:`当前${q}${row.unit}，低于数量底线${fixedMinimum}${row.unit}。`});
@@ -41,8 +41,8 @@ export function buildStockAlerts(products:Product[],stocks:PhysicalStock[],rules
   }}
   const buys=pending.get(alertKey(row))??[],same=buys.filter(p=>p.unit===row.unit),pendingQuantity=same.reduce((n,p)=>n+p.quantity,0),ignore=ignores.get(alertKey(row));
   const ignored=q!==null&&q<0?false:ignore?ignore.until_at===0||ignore.until_at>now:!!row.ignore_warning;
-  const priority=q==null?'uncounted':q<0?'review':reasons.some(r=>r.kind==='forecast'||r.kind==='pack')||q===0&&daily>0?'urgent':reasons.length?'attention':'normal';
-  const result:StockAlert={...row,minimum,stage:q!=null&&q<0?'review':'restock',priority,reasons,usage,recent,daily,accelerating,largeOrder:usage>0&&(t?.maxOrder??0)>=usage*.5,cover,availableSales:[],pendingQuantity,pendingCount:buys.length,purchaseUnitIssues:buys.length-same.length,fixedMinimum,forecastMinimum,suggested:q==null||q<0?0:Math.max(0,Math.ceil(minimum-q-pendingQuantity)),ignored,ignoreUntil:ignored?(ignore?.until_at??0):null,ignoreVersion:ignore?.updated_at??0};
+  const priority=q==null?'uncounted':q<0||reasons.some(r=>r.kind==='forecast'||r.kind==='pack')||q===0&&daily>0?'urgent':reasons.length?'attention':'normal';
+  const result:StockAlert={...row,minimum,stage:'restock',priority,reasons,usage,recent,daily,accelerating,largeOrder:usage>0&&(t?.maxOrder??0)>=usage*.5,cover,availableSales:[],pendingQuantity,pendingCount:buys.length,purchaseUnitIssues:buys.length-same.length,fixedMinimum,forecastMinimum,suggested:q==null?0:Math.max(0,Math.ceil(minimum-q-pendingQuantity)),ignored,ignoreUntil:ignored?(ignore?.until_at??0):null,ignoreVersion:ignore?.updated_at??0};
   if(ignored)ignoredRows.push(result);else if(reasons.length)rows.push(result);else otherRows.push(result);
  }
  const rank={review:0,urgent:1,attention:2,uncounted:3,normal:4};for(const list of [rows,ignoredRows,otherRows])list.sort((a,b)=>rank[a.priority]-rank[b.priority]||(a.cover??Infinity)-(b.cover??Infinity)||a.name.localeCompare(b.name,'zh-CN'));

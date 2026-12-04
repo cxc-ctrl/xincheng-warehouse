@@ -6,7 +6,7 @@ import {appendAutoPrintAccounting} from './print-accounting';
 import {appendObsoletePrintRuleCleanup} from './print-rule-lifecycle';
 import {readRemarkRules,guardRemarkRules} from './digit-remark-actions';
 import {AUTO_COST,FIXED_COST,priceNumber,stockPrice} from './cost-pricing';
-import {PHYSICAL_UNITS,isPrintOnly,type Product,type PhysicalStock,type StockRule,type OrderLine} from './model';
+import {PHYSICAL_UNITS,isPrintOnly,isValid,type Product,type PhysicalStock,type StockRule,type OrderLine} from './model';
 import {printNumber} from './print-recipes';
 import {saveChoice} from './digit-color-actions';
 import {digitSignature,remarkColor,type DigitFulfillment,type DigitItem} from './digit-colors';
@@ -167,10 +167,19 @@ export async function appendSupplyImport(d:DB,ss:D1PreparedStatement[],scope:str
   for(const l of links){const s=cfg.stocks.find((s:Obj)=>s.code===l.stock_code);if(l.mode==='固定数量')items.push({sales_code:o.code,stock_code:l.stock_code,per_unit:l.quantity});else if(range&&s?.kind==='数字贴版面'&&(!color||s.color===color)&&(!chosen||s.digit_size===chosen.size)&&s.start<=range.end&&s.end>=range.start){for(let n=Math.max(s.start,range.start);n<=Math.min(s.end,range.end)&&covered.length<=100000;n++)covered.push(n);items.push({sales_code:o.code,stock_code:l.stock_code,per_unit:Math.ceil((parsed?.repeat??1)*o.quantity/s.each)/o.quantity});}}
   if(v.supply_mode==='现货优先（按条件）'&&range&&(covered.length!==range.end-range.start+1||new Set(covered).size!==covered.length))reason='未建对应库存：数字贴版面缺失或重复，请核对版面关联';
   if(!items.length)reason='未建对应库存：请先建立完整实物关联';
-  if(!reason)for(const r of items){const s=stocks.find(s=>s.code===r.stock_code&&!s.archived);if(!s){reason='未建对应库存：实物已移除';break;}if(s.quantity==null||(s.count_at??0)<(productState?.tracking_at??0)){reason='待盘点：库存尚未确认';break;}if(s.quantity<r.per_unit*o.quantity){reason=chosen?.shortage==='建议整单打印'?'建议整单打印：已盘点库存不足，须人工确认':'库存不足，请人工核对';break;}}
  }
+ const suggestPrintOnShortage=chosen?.shortage==='建议整单打印';
+ const allowNegative=isValid(o.status)&&!suggestPrintOnShortage;
+ let hasShortage=false;
+ if(!reason)for(const r of items){
+  const stock=stocks.find(s=>s.code===r.stock_code&&!s.archived);
+  if(!stock){reason='未建对应库存：实物已移除';break;}
+  if(stock.quantity==null||stock.count_at==null||stock.count_at<(productState?.tracking_at??0)){reason='待盘点：库存尚未确认';break;}
+  hasShortage||=stock.quantity<r.per_unit*o.quantity;
+ }
+ if(!reason&&hasShortage&&!allowNegative)reason=suggestPrintOnShortage?'建议整单打印：已盘点库存不足，须人工确认':'库存不足，请人工核对';
  const printCode=chosen?.print_rule_code||v.print_rule_code;if(reason.startsWith('建议整单打印')&&printCode)reason+='；打印规则 '+printCode;
- saveChoice(d,ss,scope,o,now,rid,guard,reason?'pending':'auto',color,reason||'按产品中心已配置的供货与实物规则发货',reason?[]:items);
+ saveChoice(d,ss,scope,o,now,rid,guard,reason?'pending':'auto',color,reason||'按产品中心已配置的供货与实物规则发货',reason?[]:items,undefined,false,allowNegative?items.map(r=>r.stock_code):[]);
  if(ignoreCutoff)ss.push(d.prepare(`UPDATE digit_fulfillments SET ignore_cutoff=1 WHERE scope=? AND order_key=? AND ${guard}`).bind(scope,o.key,scope,rid));
  if(chosen?.print_rule_code)ss.push(d.prepare(`INSERT INTO print_rule_matches(scope,shop,order_id,code,rule_id,updated_at) SELECT ?,?,?,?,?,? WHERE ${guard} ON CONFLICT(scope,shop,order_id,code) DO NOTHING`).bind(scope,o.shop,o.order_id,o.code,'pc:'+chosen.print_rule_code,now,scope,rid));
  const productCost=v.supply_mode==='现货'&&v.cost_mode!==AUTO_COST?productState:null;

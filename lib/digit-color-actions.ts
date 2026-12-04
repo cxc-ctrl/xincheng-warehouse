@@ -1,8 +1,8 @@
 import {readHistoricalCountedKeys,historicalCounted} from './historical-counted-orders';
 import {readRemarkRules,guardRemarkRules} from './digit-remark-actions';
 import {fixedGroupPlan,savedFixedGroups} from './digit-fixed-groups';
-import {DIGIT_CATALOG,RED_COLOR,digitSheet,digitSignature,fulfillmentPlan,type DigitVariant,type DigitFulfillment,type DigitItem,type ColorAllocation} from './digit-colors';
-import {readDigitConditions,guardDigitConditions} from './warehouse-digit-conditions';
+import {DIGIT_CATALOG,RED_COLOR,allowsNegativeDigitStock,digitSheet,digitSignature,fulfillmentPlan,type DigitVariant,type DigitFulfillment,type DigitItem,type ColorAllocation} from './digit-colors';
+import {readDigitConditions,guardDigitConditions,type DigitCondition} from './warehouse-digit-conditions';
 import {isValid,type OrderLine,type PhysicalStock,type StockRule} from './model';
 export async function readDigitColors(d:D1Database,scope:string){
  const result=await d.batch([d.prepare('SELECT base_code,color,stock_code,size,start,end,available_end FROM digit_stock_variants WHERE scope=?').bind(scope),d.prepare('SELECT order_key,status,color,reason,signature,updated_at,fixed_groups FROM digit_fulfillments WHERE scope=?').bind(scope),d.prepare("SELECT r.order_key,r.stock_code,1.0*r.per_unit*COALESCE(r.allocated_qty,o.quantity)/o.quantity AS per_unit,r.per_unit*COALESCE(r.allocated_qty,o.quantity) AS quantity,COALESCE(r.allocated_qty,o.quantity) AS allocated_qty,v.color FROM digit_fulfillment_rules r JOIN orders o ON o.scope=r.scope AND o.key=r.order_key JOIN digit_fulfillments f ON f.scope=r.scope AND f.order_key=r.order_key LEFT JOIN digit_stock_variants v ON v.scope=r.scope AND v.stock_code=r.stock_code AND (v.base_code IN (SELECT stock_code FROM stock_rules WHERE scope=r.scope AND sales_code=r.sales_code) OR v.base_code IN (SELECT value FROM json_each(CASE WHEN f.fixed_groups='' THEN '[]' ELSE f.fixed_groups END))) WHERE r.scope=? AND f.status IN ('auto','manual')").bind(scope)]);
@@ -22,14 +22,33 @@ async function inputs(d:D1Database,scope:string,code?:string){
  ]:[d.prepare('SELECT * FROM physical_stocks WHERE scope=?').bind(scope),d.prepare('SELECT * FROM stock_rules WHERE scope=?').bind(scope),d.prepare('SELECT * FROM digit_stock_variants WHERE scope=?').bind(scope)]);
  return {remarkRules:await readRemarkRules(d,scope),conditions:await readDigitConditions(d,scope),stocks:r[0].results as PhysicalStock[],rules:r[1].results as StockRule[],variants:r[2].results as DigitVariant[]};
 }
-export function saveChoice(d:D1Database,ss:D1PreparedStatement[],scope:string,o:OrderLine,now:number,rid:string,guard:string,status:string,color:string,reason:string,items:DigitItem[],fixedGroups?:string,preserveRoutes=false){
+function negativeDigitStockCodes(items:DigitItem[],state:{variants:DigitVariant[];conditions:DigitCondition[]}){
+ return items.filter(r=>allowsNegativeDigitStock(r.stock_code,state.variants,state.conditions)).map(r=>r.stock_code);
+}
+export function saveChoice(d:D1Database,ss:D1PreparedStatement[],scope:string,o:OrderLine,now:number,rid:string,guard:string,status:string,color:string,reason:string,items:DigitItem[],fixedGroups?:string,preserveRoutes=false,negativeStockCodes?:readonly string[]){
  ss.push(d.prepare(`INSERT INTO digit_fulfillments(scope,order_key,status,color,reason,signature,updated_at) SELECT ?,?,?,?,?,?,? WHERE ${guard} ON CONFLICT(scope,order_key) DO UPDATE SET status=excluded.status,color=excluded.color,reason=excluded.reason,signature=excluded.signature,updated_at=excluded.updated_at`).bind(scope,o.key,status,color,reason,digitSignature(o),now,scope,rid));
  if(fixedGroups!==undefined)ss.push(d.prepare(`UPDATE digit_fulfillments SET fixed_groups=? WHERE scope=? AND order_key=? AND ${guard}`).bind(fixedGroups,scope,o.key,scope,rid));
  if(!preserveRoutes)ss.push(d.prepare(`DELETE FROM digit_fulfillment_rules WHERE scope=? AND order_key=? AND ${guard}`).bind(scope,o.key,scope,rid));
  for(const r of items)ss.push(d.prepare(`INSERT INTO digit_fulfillment_rules(scope,order_key,sales_code,stock_code,per_unit,allocated_qty) SELECT ?,?,?,?,?,? WHERE ${guard}`).bind(scope,o.key,o.code,r.stock_code,r.per_unit,r.allocated_qty??null,scope,rid));
- // The batch can contain several orders for the same sheet. Check the balance at
- // execution time, after preceding orders, so a stale browser cannot oversell.
- if(status!=='pending'&&status!=='print')ss.push(d.prepare(`UPDATE digit_fulfillments SET status='pending',reason=CASE WHEN EXISTS(SELECT 1 FROM digit_fulfillment_rules r LEFT JOIN physical_stocks s ON s.scope=r.scope AND s.code=r.stock_code WHERE r.scope=digit_fulfillments.scope AND r.order_key=digit_fulfillments.order_key AND (s.code IS NULL OR s.archived=1)) THEN '对应版面库存已移除，请先建立对应库存' WHEN EXISTS(SELECT 1 FROM digit_fulfillment_rules r JOIN physical_stocks s ON s.scope=r.scope AND s.code=r.stock_code WHERE r.scope=digit_fulfillments.scope AND r.order_key=digit_fulfillments.order_key AND s.quantity IS NULL) THEN '对应版面库存尚未盘点，请先盘点' ELSE '对应版面库存不足，请核对实际发货' END WHERE scope=? AND order_key=? AND EXISTS(SELECT 1 FROM digit_fulfillment_rules r LEFT JOIN physical_stocks s ON s.scope=r.scope AND s.code=r.stock_code WHERE r.scope=? AND r.order_key=? AND (s.code IS NULL OR s.archived=1 OR s.quantity IS NULL OR s.quantity<COALESCE(r.allocated_qty,?)*r.per_unit)) AND ${guard}`).bind(scope,o.key,scope,o.key,o.quantity,scope,rid));
+ // A batch can contain multiple orders for one board. Recheck the current stock
+ // and its count baseline before deducting or applying a print recommendation.
+ if(status!=='pending'&&status!=='print'){
+  const shortageReason=negativeStockCodes&&status==='auto'&&isValid(o.status)?'建议整单打印：库存不足，须人工确认':'对应版面库存不足，请核对实际发货';
+  ss.push(d.prepare(`WITH route_issue AS (
+   SELECT MIN(CASE
+    WHEN s.code IS NULL OR s.archived=1 THEN 1
+    WHEN s.quantity IS NULL OR s.count_at IS NULL OR s.count_at<COALESCE(p.tracking_at,0) THEN 2
+    WHEN s.quantity<COALESCE(r.allocated_qty,?)*r.per_unit AND r.stock_code NOT IN (SELECT value FROM json_each(?)) THEN 3
+   END) AS issue FROM digit_fulfillment_rules r
+   LEFT JOIN physical_stocks s ON s.scope=r.scope AND s.code=r.stock_code
+   LEFT JOIN products p ON p.scope=r.scope AND p.code=r.sales_code
+   WHERE r.scope=? AND r.order_key=?
+  ) UPDATE digit_fulfillments SET status='pending',reason=CASE (SELECT issue FROM route_issue)
+   WHEN 1 THEN '对应版面库存已移除，请先建立对应库存'
+   WHEN 2 THEN '对应版面库存尚未盘点，请先盘点'
+   ELSE ? END
+  WHERE scope=? AND order_key=? AND (SELECT issue FROM route_issue) IS NOT NULL AND ${guard}`).bind(o.quantity,JSON.stringify(negativeStockCodes??[]),scope,o.key,shortageReason,scope,o.key,scope,rid));
+ }
 }
 export async function appendDigitImport(d:D1Database,ss:D1PreparedStatement[],scope:string,o:OrderLine,old:OrderLine|undefined,now:number,rid:string,guard:string,ignoreCutoff=false){
  const prior=await d.prepare('SELECT * FROM digit_fulfillments WHERE scope=? AND order_key=?').bind(scope,o.key).first<DigitFulfillment>();
@@ -70,7 +89,8 @@ export async function appendDigitImport(d:D1Database,ss:D1PreparedStatement[],sc
   }
  }
  const product=await d.prepare('SELECT name FROM products WHERE scope=? AND code=?').bind(scope,o.code).first<{name:string}>();
- const plan=fulfillmentPlan({...o,title:product?.name||o.title},state.rules,state.variants,state.stocks,undefined,state.conditions,state.remarkRules);
+ const allowNegativeStock=isValid(o.status);
+ const plan=fulfillmentPlan({...o,title:product?.name||o.title},state.rules,state.variants,state.stocks,undefined,state.conditions,state.remarkRules,allowNegativeStock);
  await guardDigitConditions(d,ss,scope,rid,guard);await guardRemarkRules(d,ss,scope,rid,guard);
  if(plan?.status==='print'||plan?.status==='pending'&&plan.reason.startsWith('建议整单打印')){
   const sizes=new Set(state.variants.filter(v=>state.rules.some(r=>r.sales_code===o.code&&r.stock_code===v.base_code)).map(v=>v.size));
@@ -79,7 +99,7 @@ export async function appendDigitImport(d:D1Database,ss:D1PreparedStatement[],sc
  }
  if(!plan)return;
  const already=old&&(old.shipped_qty??0)>0&&!retryPending;
- saveChoice(d,ss,scope,o,now,rid,guard,already?'pending':plan.status,plan.color,already?'历史订单需确认实际发货颜色；原扣减暂时保留':plan.reason,already?[]:plan.items);
+ saveChoice(d,ss,scope,o,now,rid,guard,already?'pending':plan.status,plan.color,already?'历史订单需确认实际发货颜色；原扣减暂时保留':plan.reason,already?[]:plan.items,undefined,false,allowNegativeStock?negativeDigitStockCodes(plan.items,state):undefined);
  if(ignoreCutoff)ss.push(d.prepare(`UPDATE digit_fulfillments SET ignore_cutoff=1 WHERE scope=? AND order_key=? AND ${guard}`).bind(scope,o.key,scope,rid));
  return !already&&plan.status!=='pending'&&plan.items.every(r=>state.stocks.find(s=>s.code===r.stock_code)?.cost!=null)?plan.items.reduce((n,r)=>n+state.stocks.find(s=>s.code===r.stock_code)!.cost!*r.per_unit*(r.allocated_qty??o.quantity),0)/o.quantity:null;
 }
@@ -154,7 +174,7 @@ export async function appendDigitAction(b:Record<string,any>,d:D1Database,scope:
  const available=state.stocks.map(s=>({...s,quantity:s.quantity==null?null:s.quantity+(old.find(r=>r.stock_code===s.code)?.deducted_qty??0)}));
  const product=await d.prepare('SELECT name FROM products WHERE scope=? AND code=?').bind(scope,o.code).first<{name:string}>();
  const fixed=groups.length?fixedGroupPlan({...o,quantity:shipped},state.rules,state.variants,available,groups,selected as ColorAllocation[],state.conditions):null;
- const plan=fixed??fulfillmentPlan({...o,title:product?.name||o.title,quantity:shipped},state.rules,state.variants,available,selected,state.conditions,state.remarkRules);
+ const plan=fixed??fulfillmentPlan({...o,title:product?.name||o.title,quantity:shipped},state.rules,state.variants,available,selected,state.conditions,state.remarkRules,automatic);
  await guardDigitConditions(d,ss,scope,rid,guard);await guardRemarkRules(d,ss,scope,rid,guard);
  if(!plan)throw new Error('无法匹配该颜色版面');
  if(plan.status==='pending'){
@@ -181,7 +201,7 @@ export async function appendDigitAction(b:Record<string,any>,d:D1Database,scope:
  // Restore only the consumption still attached to current count baselines.
  ss.push(d.prepare(`UPDATE order_stocks SET deducted_qty=0,reset=0,updated_at=? WHERE scope=? AND order_key=? AND ${guard}`).bind(now,scope,o.key,scope,rid));
  const reason=fixed?'仓库已确认实际发货数字组：'+fixed.label:automatic?plan.reason:'仓库已确认实际发货颜色及数量';
- saveChoice(d,ss,scope,o,now,rid,guard,automatic?'auto':'manual',plan.color,reason,items,groups.length?JSON.stringify(groups):'');
+ saveChoice(d,ss,scope,o,now,rid,guard,automatic?'auto':'manual',plan.color,reason,items,groups.length?JSON.stringify(groups):'',false,automatic?negativeDigitStockCodes(items,state):undefined);
  ss.push(d.prepare(`SELECT CASE WHEN ${guard} AND EXISTS(SELECT 1 FROM digit_fulfillments WHERE scope=? AND order_key=? AND status='pending') THEN json('库存已变化，请刷新后重新确认') ELSE 1 END`).bind(scope,rid,scope,o.key));
  const actualCost=items.every(r=>state.stocks.find(s=>s.code===r.stock_code)?.cost!=null)?items.reduce((n,r)=>n+state.stocks.find(s=>s.code===r.stock_code)!.cost!*r.per_unit*(r.allocated_qty??shipped),0)/shipped:null;
  ss.push(d.prepare(`UPDATE orders SET unit_cost_snapshot=?,updated_at=? WHERE scope=? AND key=? AND ${guard}`).bind(actualCost,now,scope,o.key,scope,rid));
