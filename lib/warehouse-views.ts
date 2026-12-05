@@ -17,6 +17,7 @@ import {cutoffTime} from './order-policy';
 import {needsDigitShipmentReview} from './order-issues';
 import {buildStockAlerts,type StockAlertSnapshot} from './stock-alerts';
 import type {Purchase} from './purchasing';
+import {withRecipeStockCountReuse} from './recipe-stock-count';
 import {warehouseCatalog,inventoryLedger,recipeStock,stockReadiness,summarize,type Product,type PhysicalStock,type StockRule,type OrderLine} from './model';
 
 export const WAREHOUSE_VIEWS=['receiving','ignoreRules','dashboard','stockAlerts','products','paper','purchasing','digitRules','history','shops','printing','import','analysis','freightCheck','all','order','inventoryExport'] as const;
@@ -29,7 +30,7 @@ async function catalog(d:D1Database,scope:string,images=true){
  if(images)products=await supplyProducts(d,scope,products);
  else {
   const profiles=(await d.prepare("SELECT code,json_extract(config,'$.variant.supply_mode') supply_mode,json_extract(config,'$.variant.cost_mode') cost_mode FROM product_supply_profiles WHERE scope=?").bind(scope).all<{code:string;supply_mode:string;cost_mode:string}>()).results;
-  const map=new Map(profiles.map(p=>[p.code,p]));products=products.map(p=>({...p,...map.get(p.code)}));
+  const map=new Map(profiles.map(p=>[p.code,p]));products=(await withRecipeStockCountReuse(d,scope,products)).map(p=>({...p,...map.get(p.code)}));
  }
  return {products,physical:r[1].results as PhysicalStock[],rules:r[2].results as StockRule[]};
 }

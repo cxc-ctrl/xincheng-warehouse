@@ -9,6 +9,7 @@ import {AUTO_COST,FIXED_COST,priceNumber,stockPrice} from './cost-pricing';
 import {PHYSICAL_UNITS,isPrintOnly,isValid,type Product,type PhysicalStock,type StockRule,type OrderLine} from './model';
 import {printNumber} from './print-recipes';
 import {saveChoice} from './digit-color-actions';
+import {eligibleRecipeStockCount} from './recipe-stock-count';
 import {digitSignature,remarkColor,type DigitFulfillment,type DigitItem} from './digit-colors';
 import {parseNumberRange} from './paper-plan';
 import {printRange} from './print-size-rules';
@@ -151,7 +152,9 @@ export async function appendSupplyImport(d:DB,ss:D1PreparedStatement[],scope:str
  if(consumed){if(prior?.signature!==digitSignature(o))ss.push(d.prepare(`UPDATE digit_fulfillments SET status='pending',reason='已扣记录待复核：订单规格、数量或备注已变化；原扣减保留',updated_at=? WHERE scope=? AND order_key=? AND ${guard}`).bind(now,scope,o.key,scope,rid));return {handled:true,cost:old?.unit_cost_snapshot??null};}
  ss.push(d.prepare(`SELECT CASE WHEN ${guard} AND NOT EXISTS(SELECT 1 FROM product_supply_profiles WHERE scope=? AND code=? AND updated_at=?) THEN json('供货规则已更新') ELSE 1 END`).bind(scope,rid,scope,o.code,profile.updated_at));
  let reason='',color='',items:DigitItem[]=[],chosen:Obj|undefined;
- const stocks=(await d.prepare('SELECT * FROM physical_stocks WHERE scope=? AND code IN(SELECT stock_code FROM stock_rules WHERE scope=? AND sales_code=?)').bind(scope,scope,o.code).all<PhysicalStock>()).results;
+ const stocks=(await d.prepare(`SELECT s.*,(${eligibleRecipeStockCount('s','p')}) AS count_eligible
+  FROM physical_stocks s JOIN products p ON p.scope=s.scope AND p.code=?
+  WHERE s.scope=? AND s.code IN(SELECT stock_code FROM stock_rules WHERE scope=s.scope AND sales_code=p.code)`).bind(o.code,scope).all<PhysicalStock&{count_eligible:number}>()).results;
  const links=v.supply_mode==='现货优先（按条件）'?cfg.links.filter((l:Obj)=>l.sku===o.code):(await d.prepare('SELECT stock_code,per_unit FROM stock_rules WHERE scope=? AND sales_code=?').bind(scope,o.code).all<{stock_code:string;per_unit:number}>()).results.map(l=>({sku:o.code,stock_code:l.stock_code,mode:'固定数量',quantity:l.per_unit})),range=parseNumberRange(o.spec)||parseNumberRange(o.title),parsed=printRange({...o,title:v.name||o.title});
  if(v.supply_mode==='定制订单')reason='建议整单打印：工单定制须核对姓名等定制内容，人工确认后打印';
  else if(v.supply_mode==='打印定制')reason='建议整单打印：商品配置为数码打印，须人工确认';
@@ -174,7 +177,7 @@ export async function appendSupplyImport(d:DB,ss:D1PreparedStatement[],scope:str
  if(!reason)for(const r of items){
   const stock=stocks.find(s=>s.code===r.stock_code&&!s.archived);
   if(!stock){reason='未建对应库存：实物已移除';break;}
-  if(stock.quantity==null||stock.count_at==null||stock.count_at<(productState?.tracking_at??0)){reason='待盘点：库存尚未确认';break;}
+  if(stock.quantity==null||!stock.count_eligible){reason='待盘点：库存尚未确认';break;}
   hasShortage||=stock.quantity<r.per_unit*o.quantity;
  }
  if(!reason&&hasShortage&&!allowNegative)reason=suggestPrintOnShortage?'建议整单打印：已盘点库存不足，须人工确认':'库存不足，请人工核对';

@@ -1,6 +1,7 @@
 import {manualStockCost} from './manual-stock-cost';
+import {isRecipeStockCountConfirmed,type RecipeStockCountReuse} from './recipe-stock-count';
 export type ProductImage={id:string;url:string;thumbnail_url:string};
-export type Product={product_name?:string;source_revision?:number;synced_at?:number;images?:ProductImage[];price?:number|null;source_product?:string;cost_mode?:string;dynamic_cost?:boolean;supply_mode?:string;erp_code?:string;size?:string;material?:string;code:string;name:string;category:string;spec:string;pack:string;unit:string;cost:number|null;quantity:number|null;count_at:number|null;location:string;minimum:number;note:string;source:string;updated_at:number;stock_mode?:"direct"|"recipe";recipe_at?:number|null;ignore_warning?:number;tracking_enabled?:number;tracking_at?:number|null;packing_cost?:number};
+export type Product={product_name?:string;source_revision?:number;synced_at?:number;images?:ProductImage[];price?:number|null;source_product?:string;cost_mode?:string;dynamic_cost?:boolean;supply_mode?:string;erp_code?:string;size?:string;material?:string;code:string;name:string;category:string;spec:string;pack:string;unit:string;cost:number|null;quantity:number|null;count_at:number|null;location:string;minimum:number;note:string;source:string;updated_at:number;stock_mode?:"direct"|"recipe";recipe_at?:number|null;ignore_warning?:number;tracking_enabled?:number;tracking_at?:number|null;recipe_stock_count_reuse?:RecipeStockCountReuse[];packing_cost?:number};
 export type PhysicalStock={code:string;name:string;spec:string;quantity:number|null;count_at:number|null;cost:number|null;location:string;minimum:number;note:string;updated_at:number;archived?:number;ignore_warning?:number;unit?:string};
 export const PHYSICAL_UNITS=["张","贴","枚","个","件","包","卷","套","份"];
 export const stockUnit=(s:PhysicalStock|undefined)=>s?.unit||"张";
@@ -19,7 +20,7 @@ export function recipeStock(p:Product,rules:StockRule[],stocks:Map<string,Physic
  if(isPrintOnly(p))return {...p,quantity:null,count_at:null};
  if(p.stock_mode!=="recipe")return p.tracking_enabled===0||(p.count_at??0)<(p.tracking_at??0)?{...p,quantity:null}:p;
  const components=rules.filter(r=>r.sales_code===p.code);
- const ready=p.tracking_enabled!==0&&components.length>0&&components.every(r=>stocks.get(r.stock_code)?.quantity!=null&&!stocks.get(r.stock_code)?.archived&&(stocks.get(r.stock_code)?.count_at??0)>=(p.tracking_at??0));
+ const ready=p.tracking_enabled!==0&&components.length>0&&components.every(r=>isRecipeStockCountConfirmed(p,stocks.get(r.stock_code)));
  const quantity=ready?Math.max(0,Math.min(...components.map(r=>Math.floor(stocks.get(r.stock_code)!.quantity!/r.per_unit)))):null;
  const priced=components.length>0&&components.every(r=>stocks.get(r.stock_code)?.cost!=null&&!stocks.get(r.stock_code)?.archived);
  return {...p,quantity,cost:p.cost_mode==='按实物自动计算'&&p.dynamic_cost?null:p.cost??(priced?components.reduce((s,r)=>s+stocks.get(r.stock_code)!.cost!*r.per_unit,0)+(p.packing_cost??0):null),unit:p.unit||"份",count_at:ready?Math.max(p.recipe_at??0,...components.map(r=>stocks.get(r.stock_code)?.count_at??0)):null};
@@ -34,7 +35,7 @@ export function stockReadiness(p:Product,rules:StockRule[],stocks:Map<string,Phy
  const items=rules.filter(r=>r.sales_code===p.code);
  if(!items.length)return {label:"待关联",detail:"先设置每份发货用纸，再盘点实物",ready:false};
  if(items.some(r=>!stocks.has(r.stock_code)||stocks.get(r.stock_code)?.archived))return {label:"关联需修复",detail:"有纸张已移除或不存在，请核对关联",ready:false};
- const confirmed=items.filter(r=>stocks.get(r.stock_code)?.quantity!=null&&(stocks.get(r.stock_code)?.count_at??0)>=(p.tracking_at??0)).length;
+ const confirmed=items.filter(r=>isRecipeStockCountConfirmed(p,stocks.get(r.stock_code))).length;
  if(confirmed<items.length)return {label:confirmed?"部分待盘点":"待盘点",detail:"已确认 "+confirmed+" / "+items.length+" 种纸张；已确认纸张照常扣减",ready:false};
  return {label:"已启用扣减",detail:"按关联实物各自的起算时间扣减",ready:true};
 }

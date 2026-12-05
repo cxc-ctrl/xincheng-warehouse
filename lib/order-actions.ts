@@ -10,6 +10,7 @@ import {appendDigitImport} from './digit-color-actions';
 import {isValid,type OrderLine} from './model';
 import {importDecision,orderFingerprint,type OrderConflict} from './order-policy';
 import {MAX_RECIPE_STOCKS} from './recipe-limits';
+import {eligibleRecipeStockCount} from './recipe-stock-count';
 import {isUnpaidWithoutExecution,unpaidImportKind,unpaidHistorySQL,unpaidHistoryArgs} from './unpaid-order-import';
 import {needsReplacementReview} from './replacement-review';
 import {readOutboundLink,attachOutboundHistory} from './manual-outbound';
@@ -20,7 +21,16 @@ export function appendCostSnapshot(d:D1Database,ss:D1PreparedStatement[],scope:s
 }
 function appendShipmentRebase(d:D1Database,ss:D1PreparedStatement[],scope:string,key:string,at:number,shipped:number,now:number,rid:string,guard:string){
  // Adjust only active, confirmed inventories. Pending/retired components keep history.
- ss.push(d.prepare(`UPDATE order_stocks SET deducted_qty=CASE WHEN EXISTS(SELECT 1 FROM order_effective_rules r JOIN physical_stocks s ON s.scope=r.scope AND s.code=r.stock_code JOIN products p ON p.scope=r.scope AND p.code=r.sales_code WHERE r.scope=order_stocks.scope AND r.order_key=order_stocks.order_key AND r.sales_code=order_stocks.sales_code AND r.stock_code=order_stocks.stock_code AND s.count_at<? AND p.recipe_at<=?) THEN (SELECT COALESCE(allocated_qty,?)*per_unit FROM order_effective_rules WHERE scope=order_stocks.scope AND order_key=order_stocks.order_key AND sales_code=order_stocks.sales_code AND stock_code=order_stocks.stock_code) ELSE 0 END,reset=0,updated_at=? WHERE scope=? AND order_key=? AND EXISTS(SELECT 1 FROM order_effective_rules r JOIN physical_stocks s ON s.scope=r.scope AND s.code=r.stock_code JOIN products p ON p.scope=r.scope AND p.code=r.sales_code WHERE r.scope=order_stocks.scope AND r.order_key=order_stocks.order_key AND r.sales_code=order_stocks.sales_code AND r.stock_code=order_stocks.stock_code AND s.archived=0 AND p.tracking_enabled=1 AND s.quantity IS NOT NULL AND s.count_at>=COALESCE(p.tracking_at,0)) AND ${guard}`).bind(at,at,shipped,now,scope,key,scope,rid));
+ const sameRoute=`r.scope=order_stocks.scope AND r.order_key=order_stocks.order_key
+  AND r.sales_code=order_stocks.sales_code AND r.stock_code=order_stocks.stock_code`;
+ const routeStock=`FROM order_effective_rules r JOIN physical_stocks s ON s.scope=r.scope AND s.code=r.stock_code
+  JOIN products p ON p.scope=r.scope AND p.code=r.sales_code WHERE ${sameRoute}`;
+ ss.push(d.prepare(`UPDATE order_stocks SET deducted_qty=CASE WHEN EXISTS(
+   SELECT 1 ${routeStock} AND s.count_at<? AND p.recipe_at<=? AND (s.count_at>=COALESCE(p.tracking_at,0) OR ?>=p.tracking_at))
+   THEN (SELECT COALESCE(r.allocated_qty,?)*r.per_unit FROM order_effective_rules r WHERE ${sameRoute}) ELSE 0 END,
+   reset=0,updated_at=? WHERE scope=? AND order_key=? AND EXISTS(
+   SELECT 1 ${routeStock} AND s.archived=0 AND p.tracking_enabled=1 AND s.quantity IS NOT NULL AND ${eligibleRecipeStockCount('s','p')})
+   AND ${guard}`).bind(at,at,at,shipped,now,scope,key,scope,rid));
  ss.push(d.prepare(`UPDATE orders SET deducted_qty=CASE WHEN EXISTS(SELECT 1 FROM products WHERE scope=orders.scope AND code=orders.code AND stock_mode='direct' AND tracking_enabled=1 AND quantity IS NOT NULL AND count_at>=COALESCE(tracking_at,0)) THEN CASE WHEN (SELECT count_at FROM products WHERE scope=orders.scope AND code=orders.code)<? THEN shipped_qty ELSE 0 END ELSE deducted_qty END,reset=0,updated_at=? WHERE scope=? AND key=? AND ${guard}`).bind(at,now,scope,key,scope,rid));
 }
 function guardOrder(d:D1Database,ss:D1PreparedStatement[],scope:string,o:OrderLine,rid:string,guard:string){

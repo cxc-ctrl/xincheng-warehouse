@@ -1,4 +1,4 @@
-const {assert,sql,send,product,imported,line,qty}=require('./isolated-harness.cjs');
+const {assert,sql,send,data,product,imported,line,qty,model}=require('./isolated-harness.cjs');
 
 (async()=>{
  const countAt=Date.now()-60_000,shipmentAt=Date.now()-10_000;
@@ -53,5 +53,22 @@ const {assert,sql,send,product,imported,line,qty}=require('./isolated-harness.cj
  await imported([waiting]);
  assert.deepEqual(debit(waiting),[]);
  assert.equal(qty('BOX'),2,'orders awaiting shipment do not post negative stock');
+
+ await supply('REUSE', [['SHARED-ONE',5],['SHARED-TWO',5]]);
+ const trackingAt=shipmentAt-2000;
+ sql.prepare('UPDATE products SET tracking_at=? WHERE code=?').run(trackingAt,'REUSE');
+ const approve=sql.prepare("INSERT INTO recipe_stock_count_reuse VALUES('isolated','REUSE',?,?,?,?)");
+ approve.run('SHARED-ONE',trackingAt,countAt,Date.now());
+ const reusable=shipped('reusable','REUSE');
+ await imported([reusable]);
+ assert.equal(choice(reusable).status,'pending','an approved older count does not authorize another component');
+ assert.deepEqual(debit(reusable),[]);
+ approve.run('SHARED-TWO',trackingAt,countAt,Date.now());
+ const warehouse=await data(),sku=warehouse.products.find(p=>p.code==='REUSE');
+ const stocks=new Map(warehouse.physical.map(p=>[p.code,p]));
+ assert.equal(model.stockReadiness(sku,warehouse.rules,stocks).ready,true);
+ assert.equal(model.stockReadiness({...sku,tracking_at:trackingAt+1},warehouse.rules,stocks).ready,false);
+ await imported([reusable]);
+ assert.deepEqual(debit(reusable),[['SHARED-ONE',2],['SHARED-TWO',2]]);
  console.log('PASS product supply negative shipment, repeat import, receipt offset, incomplete stock and explicit print suggestion');
 })().catch(e=>{console.error(e);process.exitCode=1});
