@@ -1,6 +1,7 @@
-const {assert,sql,send,product,imported,line,qty,load,root,data}=require('./isolated-harness.cjs');
+const {assert,sql,db,send,product,imported,line,qty,load,root,data}=require('./isolated-harness.cjs');
 const {orderFingerprint}=load(root+'/lib/order-policy.ts');
 const {returnPlan}=load(root+'/lib/return-plan.ts');
+const {appendManualOutbound}=load(root+'/lib/manual-outbound.ts');
 (async()=>{
  const at=Date.now()-60000;
  sql.prepare("INSERT INTO shop_configs VALUES ('isolated','shop-id','test','isolated','测试店','现货团队','own',1,?)").run(at);
@@ -36,5 +37,31 @@ const {returnPlan}=load(root+'/lib/return-plan.ts');
  await imported([held]);assert.equal(saved(held).shipped_qty,2);assert.equal(saved(held).review,0);assert.equal(qty('STOCK-A'),48);assert.equal(bCount(),46);
  await send(command('HELD',[{sku:'B',quantity:2}]),400);
  assert.equal(bCount(),46);
+
+ const countedAt=at+5000;
+ await product('COUNTED','后续已盘点的实发款');
+ await send({action:'physical_product',new_product:true,product:{code:'COUNTED-STOCK',name:'实发款库存',unit:'张',cost:2}});
+ sql.prepare('UPDATE physical_stocks SET quantity=20,count_at=? WHERE code=?').run(countedAt,'COUNTED-STOCK');
+ await send({action:'stock_rule',sales_codes:['COUNTED'],items:[{stock_code:'COUNTED-STOCK',per_unit:2}],effective_at:at});
+ const older=source('COUNT-COVERED'),closed=source('CLOSED-AFTER-SHIPMENT');
+ await imported([older,closed]);
+ sql.prepare("UPDATE orders SET status='已关闭' WHERE key=?").run(closed.key);
+ await send({...command(older.order_id,[{sku:'COUNTED',quantity:2}]),at:older.shipped_at},400);
+ await send({...command(closed.order_id,[{sku:'B',quantity:2}]),at:closed.shipped_at},400);
+ const guard='NOT EXISTS(SELECT 1 FROM receipts WHERE scope=? AND id=?)';
+ for(const [o,sku] of [[older,'COUNTED'],[closed,'B']]){
+  const statements=[],id=crypto.randomUUID(),now=Date.now();
+  await appendManualOutbound({...command(o.order_id,[{sku,quantity:2}]),at:o.shipped_at},db,'isolated','仓库',now,id,statements,guard,true);
+  statements.push(db.prepare('INSERT INTO receipts(scope,id,at) VALUES(?,?,?)').bind('isolated',id,now));
+  await db.batch(statements);
+ }
+ assert.deepEqual([qty('STOCK-A'),qty('COUNTED-STOCK'),bCount(),saved(closed).status],[48,20,44,'已关闭']);
+ assert.equal(saved(older).unit_cost_snapshot,4);
+ assert.deepEqual(sql.prepare('SELECT stock_code FROM order_stocks WHERE order_key=? AND deducted_qty>0').all(older.key),[]);
+ assert.equal(sql.prepare("SELECT delta FROM movements WHERE reference=? AND code=? AND type='换款已计入盘点'").get(older.key,'COUNTED-STOCK').delta,0);
+ await imported([older,{...closed,status:'已关闭'}]);
+ assert.deepEqual([qty('STOCK-A'),qty('COUNTED-STOCK'),bCount(),saved(closed).status],[48,20,44,'已关闭']);
+ const corrected=await data(),oldShipment=corrected.orders.find(o=>o.key===older.key);
+ assert.deepEqual(returnPlan(oldShipment,corrected.products,corrected.physical,corrected.rules,corrected.returns).map(r=>[r.code,r.max]),[['COUNTED-STOCK',4]]);
  console.log('PASS replacement shipment before and after import, mixed allocations, review hold, actual item returns, cost and duplicate protection');
 })().catch(error=>{console.error(error);process.exitCode=1;});

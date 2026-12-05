@@ -1,7 +1,7 @@
 import {appendEntryRecord} from './inventory-entry-actions';
 import {isPrintOnly,type OrderLine,type Product,type StockRule,type PhysicalStock} from './model';
 
-export type OutboundItem={kind:'product'|'physical';code:string;quantity:number;name?:string;unit?:string};
+export type OutboundItem={kind:'product'|'physical';code:string;quantity:number;name?:string;unit?:string;covered_by_count_at?:number};
 type Item=OutboundItem;
 type Link={entry_id:string;platform:string;shop:string;order_id:string;sales_code:string;quantity:number;unit_cost:number|null;fulfilled_at:number;items:string};
 const validQty=(v:unknown):v is number=>typeof v==='number'&&Number.isSafeInteger(v)&&v>0&&v<=100000000;
@@ -44,7 +44,10 @@ async function restoreWrongDeduction(d:D1Database,scope:string,o:SavedOrder,rid:
  return restored;
 }
 
-export async function appendManualOutbound(b:Record<string,any>,d:D1Database,scope:string,account:string,now:number,rid:string,ss:D1PreparedStatement[],guard:string){
+// Historical reconciliation can record a verified shipment without deducting
+// from a physical inventory that has since been counted. The interactive
+// outbound action uses the regular validation path.
+export async function appendManualOutbound(b:Record<string,any>,d:D1Database,scope:string,account:string,now:number,rid:string,ss:D1PreparedStatement[],guard:string,reconcileHistoricalShipment=false){
  if(b.action!=='manual_outbound'&&b.action!=='manual_outbound_reverse')return false;
  const note=typeof b.note==='string'?b.note.trim():'',operator=typeof b.operator==='string'?b.operator.trim():account;
  if(!note||note.length>1000||!operator||operator.length>100)throw Error('请填写出库用途或撤销原因及经办人');
@@ -82,7 +85,8 @@ export async function appendManualOutbound(b:Record<string,any>,d:D1Database,sco
   const plan:unknown=replacement?b.order.actual:[{sku,quantity}];
   if(!Array.isArray(plan)||!plan.length||plan.length>20||plan.some(x=>!x||typeof x.sku!=='string'||!x.sku||!validQty(x.quantity))||new Set(plan.map(x=>x.sku)).size!==plan.length||plan.reduce((n,x)=>n+x.quantity,0)!==quantity)throw Error('实际发货各款份数相加须等于原订单数量，同款请合并填写');
   if(existing&&replacement){
-   if(existing.quantity!==quantity||!['未发货','待发货','已付款','已发货','已完成'].includes(existing.status)||at<existing.order_time||existing.shipped_qty&&existing.shipped_qty!==quantity)throw Error('订单状态、销售数量或实际发货时间需要先核对');
+   const confirmedClosed=reconcileHistoricalShipment&&existing.status==='已关闭'&&existing.shipped_at===at&&existing.shipped_qty===quantity;
+   if(existing.quantity!==quantity||(!confirmedClosed&&!['未发货','待发货','已付款','已发货','已完成'].includes(existing.status))||at<existing.order_time||existing.shipped_qty&&existing.shipped_qty!==quantity)throw Error('订单状态、销售数量或实际发货时间需要先核对');
    correction=existing;
    restored=await restoreWrongDeduction(d,scope,existing,rid,now,ss,guard);
   }
@@ -111,14 +115,17 @@ export async function appendManualOutbound(b:Record<string,any>,d:D1Database,sco
   const table=kind==='physical'?'physical_stocks':'products';
   const eligible=kind==='physical'?'archived=0':"stock_mode='direct' AND tracking_enabled=1 AND count_at>=COALESCE(tracking_at,0) AND NOT EXISTS(SELECT 1 FROM product_supply_profiles f WHERE f.scope=products.scope AND f.code=products.code AND json_extract(f.config,'$.variant.supply_mode') IN ('打印定制','定制订单'))";
   const row=await d.prepare(`SELECT * FROM ${table} WHERE scope=? AND code=? AND ${eligible}`).bind(scope,code).first<PhysicalStock>();
-  if(!row||row.quantity==null||row.count_at==null||row.count_at>=originalAt)throw Error('请核对最近盘点与实际出库时间：'+code);
-  if(!reverse&&row.quantity+(restored.get(kind+code)??0)<quantity)throw Error('库存不足：'+code);
-  const delta=reverse?quantity:-quantity;
-  ss.push(d.prepare(`SELECT CASE WHEN ${guard} AND NOT EXISTS(SELECT 1 FROM ${table} WHERE scope=? AND code=? AND ${eligible} AND count_at=? AND unit=? AND quantity IS NOT NULL AND quantity+?>=0) THEN json('库存资料已变化或数量不足，请刷新') ELSE 1 END`).bind(scope,rid,scope,code,row.count_at,row.unit,delta));
-  ss.push(d.prepare(`UPDATE ${table} SET quantity=quantity+?,updated_at=? WHERE scope=? AND code=? AND ${guard}`).bind(delta,now,scope,code,scope,rid));
-  const type=reverse?'撤销手动出库':replacement?'换款发货':'手动出库';
-  ss.push(d.prepare(`INSERT INTO movements(scope,id,code,kind,type,delta,note,at,effective_at,reference,unit) SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE ${guard}`).bind(scope,crypto.randomUUID(),code,kind,type,delta,note+' · '+operator,now,at,linked?.key??(reference||rid),row.unit,scope,rid));
-  saved.push({kind,code,name:row.name,unit:row.unit,quantity});
+  if(!row||row.quantity==null||row.count_at==null)throw Error('请核对最近盘点与实际出库时间：'+code);
+  const counted=reconcileHistoricalShipment&&kind==='physical'&&correction?.shipped_at===at&&correction.shipped_qty===correction.quantity&&row.count_at>=originalAt;
+  if(row.count_at>=originalAt&&!counted)throw Error('请核对最近盘点与实际出库时间：'+code);
+  if(!reverse&&!counted&&row.quantity+(restored.get(kind+code)??0)<quantity)throw Error('库存不足：'+code);
+  const delta=counted?0:reverse?quantity:-quantity;
+  ss.push(d.prepare(`SELECT CASE WHEN ${guard} AND NOT EXISTS(SELECT 1 FROM ${table} WHERE scope=? AND code=? AND ${eligible} AND count_at=? AND unit=? AND quantity IS NOT NULL AND (?=1 OR quantity+?>=0)) THEN json('库存资料已变化或数量不足，请刷新') ELSE 1 END`).bind(scope,rid,scope,code,row.count_at,row.unit,Number(counted),delta));
+  if(!counted)ss.push(d.prepare(`UPDATE ${table} SET quantity=quantity+?,updated_at=? WHERE scope=? AND code=? AND ${guard}`).bind(delta,now,scope,code,scope,rid));
+  const type=counted?'换款已计入盘点':reverse?'撤销手动出库':replacement?'换款发货':'手动出库';
+  const movementNote=(counted?note+' · 实际发货 '+quantity+' '+row.unit+' 已计入后续盘点':note)+' · '+operator;
+  ss.push(d.prepare(`INSERT INTO movements(scope,id,code,kind,type,delta,note,at,effective_at,reference,unit) SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE ${guard}`).bind(scope,crypto.randomUUID(),code,kind,type,delta,movementNote,now,at,linked?.key??(reference||rid),row.unit,scope,rid));
+  saved.push({kind,code,name:row.name,unit:row.unit,quantity,...(counted?{covered_by_count_at:row.count_at}:{})});
   if(row.cost==null)knownCost=false;else componentCost+=row.cost*quantity;
  }
  if(linked){
@@ -146,7 +153,7 @@ export async function readOutboundLink(d:D1Database,scope:string,o:OrderLine,rid
 
 export function attachOutboundHistory(d:D1Database,scope:string,o:OrderLine,link:Link,now:number,rid:string,ss:D1PreparedStatement[],guard:string){
  const items=JSON.parse(link.items) as Item[];
- for(const i of items.filter(i=>i.kind==='physical')){
+ for(const i of items.filter(i=>i.kind==='physical'&&i.covered_by_count_at==null)){
   ss.push(d.prepare(`INSERT INTO order_stocks(scope,order_key,sales_code,stock_code,deducted_qty,reset,updated_at) SELECT ?,?,?,?,?,1,? WHERE ${guard} ON CONFLICT(scope,order_key,stock_code) DO NOTHING`).bind(scope,o.key,o.code,i.code,i.quantity,now,scope,rid));
  }
  const direct=items.find(i=>i.kind==='product'&&i.code===o.code);
