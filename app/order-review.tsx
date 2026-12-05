@@ -16,6 +16,7 @@ import {type DigitVariant,type DigitFulfillment} from '../lib/digit-colors';
 import {useState} from 'react';
 import {chinaTime,money,number,time,type OrderLine,type Product,type PhysicalStock,type StockRule} from '../lib/model';
 import {cutoffTime,orderFingerprint,type OrderConflict,type OrderReturn} from '../lib/order-policy';
+import {readSkuMismatchProposal} from '../lib/order-sku-mismatch';
 export default function OrderReview({orderLines,printJob,focusPrintCost=false,focusStockCost=false,orderStocks=[],order,conflict,products,stocks,rules,returns,busy,onAction,ignoreCutoff=false,variants=[],choice}:{orderLines?:OrderLine[];printJob?:PrintJob;focusPrintCost?:boolean;focusStockCost?:boolean;orderStocks?:OrderStock[];variants?:DigitVariant[];choice?:DigitFulfillment;order:OrderLine;conflict?:OrderConflict;products:Product[];stocks:PhysicalStock[];rules:StockRule[];returns:OrderReturn[];busy:boolean;ignoreCutoff?:boolean;onAction:(body:Record<string,unknown>,message:string)=>Promise<boolean>}){
  const [returnSets,setReturnSets]=useState('');
  const [shipAt,setShipAt]=useState(''),[returnAt,setReturnAt]=useState(()=>new Date(Date.now()+8*3600000).toISOString().slice(0,19)),[note,setNote]=useState(''),[quantities,setQuantities]=useState<Record<string,string>>({});
@@ -28,6 +29,14 @@ export default function OrderReview({orderLines,printJob,focusPrintCost=false,fo
  const remaining=items.map(i=>({...i,max:Math.max(0,i.max-returns.filter(r=>r.order_key===order.key&&r.kind===i.kind&&r.code===i.code).reduce((n,r)=>n+r.quantity+(r.damaged??0),0))}));
  const conflictReview=conflict?describeOrderConflict(order,conflict):null;
  const summary=<div className="selected-sku"><ProductImages product={p||{name:order.title}}/><div><strong>{p?.name||order.title||order.code}</strong><code>{order.code||'未填编码'}</code><small>订单 {order.order_id} · {order.shop}</small></div></div>;
+ const proposal=conflict&&readSkuMismatchProposal(conflict);
+ if(conflictReview?.category==='conflict_sku'){
+  const alreadyShipped=shipped>0||(order.deducted_qty??0)>0||orderStocks.some(s=>s.order_key===order.key&&s.deducted_qty>0);
+  return <div className="modal-form">{summary}<OrderConflictNotice review={conflictReview}/>{alreadyShipped
+   ?<p className="note-box">这条订单已有发货记录，请先核对实际出库和库存流水，再纠正发货款式。</p>
+   :proposal&&conflict?<OrderMatchSku key={order.key} order={order} products={products} rules={rules} stocks={stocks} variants={variants} busy={busy} onAction={onAction} mismatch={{...proposal,...conflict}}/>
+   :<p className="note-box">本次导入资料不完整，请重新导入订单后核对。</p>}</div>;
+ }
  if(!order.code.trim()&&!conflict){
   return <div className="modal-form">{summary}{wholePrint||choice?.status==='print'||order.outbound_items
    ?<p className="note-box">这条明细已有打印或手工出库记录，请先核对实际发货方式。</p>

@@ -14,6 +14,7 @@ import {eligibleRecipeStockCount} from './recipe-stock-count';
 import {isUnpaidWithoutExecution,unpaidImportKind,unpaidHistorySQL,unpaidHistoryArgs} from './unpaid-order-import';
 import {needsReplacementReview} from './replacement-review';
 import {readOutboundLink,attachOutboundHistory} from './manual-outbound';
+import {ORDER_SKU_MISMATCH_REASON,isOrderSkuMismatch,isSpecificOrderSkuSpec,normalizeOrderSkuSpec,readOrderSkuMismatch,readSkuMismatchProposal} from './order-sku-mismatch';
 type Validators={str:(v:unknown,max?:number)=>string;qty:(v:unknown,allowZero?:boolean)=>number;cost:(v:unknown)=>number|null;timestamp:(v:unknown)=>number};
 const costSql=`SELECT COALESCE(p.cost,CASE WHEN p.stock_mode='recipe' AND EXISTS(SELECT 1 FROM stock_rules WHERE scope=p.scope AND sales_code=p.code) AND NOT EXISTS(SELECT 1 FROM stock_rules r LEFT JOIN physical_stocks s ON s.scope=r.scope AND s.code=r.stock_code WHERE r.scope=p.scope AND r.sales_code=p.code AND (s.cost IS NULL OR s.archived=1)) THEN (SELECT SUM(s.cost*r.per_unit) FROM stock_rules r JOIN physical_stocks s ON s.scope=r.scope AND s.code=r.stock_code WHERE r.scope=p.scope AND r.sales_code=p.code)+p.packing_cost ELSE NULL END) AS value FROM products p WHERE p.scope=? AND p.code=?`;
 export function appendCostSnapshot(d:D1Database,ss:D1PreparedStatement[],scope:string,code:string,now:number,rid:string,guard:string){
@@ -36,17 +37,99 @@ function appendShipmentRebase(d:D1Database,ss:D1PreparedStatement[],scope:string
 function guardOrder(d:D1Database,ss:D1PreparedStatement[],scope:string,o:OrderLine,rid:string,guard:string){
  ss.push(d.prepare(`SELECT CASE WHEN ${guard} AND NOT EXISTS(SELECT 1 FROM orders WHERE scope=? AND key=? AND status=? AND quantity=? AND order_time=? AND amount IS ? AND cost IS ? AND shipped_at IS ? AND source_updated_at IS ? AND shipped_qty=? AND cutoff_ack_at IS ? AND buyer_remark=? AND seller_remark=? AND source_details=?) THEN json('订单已更新，请刷新后重试') ELSE 1 END`).bind(scope,rid,scope,o.key,o.status,o.quantity,o.order_time,o.amount,o.cost,o.shipped_at??null,o.source_updated_at??null,o.shipped_qty??0,o.cutoff_ack_at??null,o.buyer_remark??'',o.seller_remark??'',o.source_details??''));
 }
+
+async function siblingSkuMismatch(d:D1Database,scope:string,o:OrderLine){
+ if(!o.code||!isSpecificOrderSkuSpec(o.spec))return false;
+ const rows=(await d.prepare(`SELECT c.reason,c.payload FROM orders previous
+  JOIN order_conflicts c ON c.scope=previous.scope AND c.order_key=previous.key
+  WHERE previous.scope=? AND previous.shop=? AND previous.order_id=? AND previous.key<>? AND c.reason=?`)
+  .bind(scope,o.shop,o.order_id,o.key,ORDER_SKU_MISMATCH_REASON).all<OrderConflict>()).results;
+ const spec=normalizeOrderSkuSpec(o.spec);
+ return rows.some(row=>{
+  if(readSkuMismatchProposal(row)?.suggested_code!==o.code)return false;
+  const candidate=JSON.parse(row.payload) as OrderLine;
+  return typeof candidate.spec==='string'&&normalizeOrderSkuSpec(candidate.spec)===spec;
+ });
+}
+
+async function hasConfirmedSkuRoute(d:D1Database,scope:string,o:OrderLine,old:OrderLine|null){
+ if((old?.shipped_qty??0)>0||(old?.deducted_qty??0)>0)return true;
+ return !!await d.prepare(`SELECT 1 WHERE EXISTS(SELECT 1 FROM digit_fulfillments
+  WHERE scope=? AND order_key=? AND (status IN('manual','print') OR fixed_groups<>''))
+  OR EXISTS(SELECT 1 FROM print_jobs j WHERE j.scope=? AND j.shop=? AND j.order_id=?
+   AND (j.accounting_mode<>'sku' OR ? IN(SELECT value FROM json_each(j.member_keys))))
+  OR EXISTS(SELECT 1 FROM order_stocks WHERE scope=? AND order_key=?)
+  OR EXISTS(SELECT 1 FROM order_returns WHERE scope=? AND order_key=?)
+  OR EXISTS(SELECT 1 FROM movements WHERE scope=? AND reference=? AND delta<>0)
+  OR EXISTS(SELECT 1 FROM order_sku_matches WHERE scope=? AND target_key=?)`)
+  .bind(scope,o.key,scope,o.shop,o.order_id,o.key,scope,o.key,scope,o.key,scope,o.key,scope,o.key).first();
+}
+
+// Plan the exact paired raw lines before writing either key. Incoming rows
+// are pre-read together, so a later sibling cannot rely on prior writes.
+const stagedSkuMismatchSiblings=new WeakMap<D1PreparedStatement[],Set<string>>();
+export async function planOrderSkuMismatchSiblings(d:D1Database,scope:string,lines:OrderLine[],ss:D1PreparedStatement[]){
+ const bySpec=new Map<string,OrderLine[]>();
+ for(const o of lines){
+  if(!o||typeof o.key!=='string'||typeof o.shop!=='string'||typeof o.order_id!=='string'||typeof o.code!=='string'||
+    !o.code||typeof o.spec!=='string'||!isSpecificOrderSkuSpec(o.spec))continue;
+  const key=JSON.stringify([o.shop,o.order_id,normalizeOrderSkuSpec(o.spec)]),group=bySpec.get(key)??[];
+  group.push(o);bySpec.set(key,group);
+ }
+ const peers=[...bySpec.values()].filter(group=>new Set(group.map(o=>o.code)).size>1);
+ if(!peers.length)return;
+ const ignored=await readImportIgnoreRules(d,scope),hold=new Set<string>();
+ for(const group of peers)for(const o of group){
+  if(ignoredOrderCode(o.code,ignored)||isUnpaidWithoutExecution(o))continue;
+  if((await resolveMissingImportSku(d,scope,o)).key!==o.key)continue;
+  const proposal=await readOrderSkuMismatch(d,scope,o,ss),target=group.find(p=>p.code===proposal?.suggestedCode);
+  if(!target)continue;
+  const old=await d.prepare('SELECT * FROM orders WHERE scope=? AND key=?').bind(scope,o.key).first<OrderLine>();
+  if(old?.source_updated_at&&o.source_updated_at&&o.source_updated_at<old.source_updated_at)continue;
+  if(await d.prepare('SELECT 1 FROM manual_outbound_links WHERE scope=? AND order_key=?').bind(scope,o.key).first()||
+    await hasConfirmedSkuRoute(d,scope,o,old))continue;
+  hold.add(target.key);
+ }
+ stagedSkuMismatchSiblings.set(ss,hold);
+}
+
+function appendSkuMismatchHold(d:D1Database,ss:D1PreparedStatement[],scope:string,o:OrderLine,old:OrderLine|undefined,
+ proposal:{suggested_code:string;suggested_name:string}|null,heldInput:OrderLine|null,now:number,rid:string,batch:string,guard:string){
+ let held=old;
+ if(heldInput){
+  held={...heldInput,amount:heldInput.amount??old?.amount??null,cost:heldInput.cost??old?.cost??null,shipped_at:heldInput.shipped_at??old?.shipped_at??null,
+   source_updated_at:heldInput.source_updated_at??old?.source_updated_at??null,shipped_qty:0,cutoff_ack_at:old?.cutoff_ack_at??null};
+  appendOrderFinance(d,scope,heldInput,now,rid,ss,guard);
+  ss.push(d.prepare(`INSERT INTO orders(scope,key,order_id,shop,platform,code,title,spec,quantity,status,order_time,amount,cost,
+   deducted_qty,review,reset,batch_id,updated_at,shipped_at,source_updated_at,shipped_qty,buyer_remark,seller_remark,remarks_available,source_details)
+   SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,0,1,1,?,?,?,?,0,?,?,?,? WHERE ${guard}
+   ON CONFLICT(scope,key) DO UPDATE SET title=excluded.title,spec=excluded.spec,quantity=excluded.quantity,status=excluded.status,
+     order_time=excluded.order_time,amount=excluded.amount,cost=excluded.cost,reset=1,review=1,batch_id=excluded.batch_id,
+     updated_at=excluded.updated_at,shipped_at=excluded.shipped_at,source_updated_at=excluded.source_updated_at,
+     buyer_remark=excluded.buyer_remark,seller_remark=excluded.seller_remark,remarks_available=excluded.remarks_available,source_details=excluded.source_details`)
+   .bind(scope,held.key,held.order_id,held.shop,held.platform,held.code,held.title,held.spec,held.quantity,held.status,held.order_time,
+    held.amount,held.cost,batch,now,held.shipped_at,held.source_updated_at,held.buyer_remark,held.seller_remark,
+    Number(held.remarks_available),held.source_details,scope,rid));
+ }
+ if(!held)throw Error('未找到待核对订单');
+ ss.push(d.prepare(`INSERT INTO order_conflicts(scope,order_key,payload,reason,fingerprint,created_at) SELECT ?,?,?,?,?,? WHERE ${guard}
+  ON CONFLICT(scope,order_key) DO UPDATE SET payload=excluded.payload,reason=excluded.reason,fingerprint=excluded.fingerprint,created_at=excluded.created_at
+  WHERE order_conflicts.payload<>excluded.payload OR order_conflicts.reason<>excluded.reason OR order_conflicts.fingerprint<>excluded.fingerprint`)
+  .bind(scope,o.key,JSON.stringify({...o,sku_mismatch:proposal}),ORDER_SKU_MISMATCH_REASON,orderFingerprint(held),now,scope,rid));
+}
+
 export async function appendOrderImport(raw:OrderLine&{shared_order_remarks?:boolean},d:D1Database,scope:string,now:number,rid:string,batch:string,ss:D1PreparedStatement[],guard:string,v:Validators,force=false,ignoreCutoff=false,confirmSourceShipment=false,releaseStaged=false){
  const {str,qty,cost,timestamp}=v;
  if(ignoredOrderCode(raw.code,await readImportIgnoreRules(d,scope)))return;
  if(typeof raw.shop!=="string"||!raw.shop.trim())throw new Error("店铺编码为空，请先在店铺配置的暂存订单中补齐店铺");
  let o:OrderLine={...financeFields(raw),key:str(raw.key,1000),order_id:str(raw.order_id),shop:str(raw.shop),platform:str(raw.platform,30),code:str(raw.code),title:str(raw.title,1000),spec:str(raw.spec,1000),quantity:qty(raw.quantity,false),status:str(raw.status,40),order_time:timestamp(raw.order_time),amount:cost(raw.amount),cost:cost(raw.cost),shipped_at:raw.shipped_at==null?null:timestamp(raw.shipped_at),source_updated_at:raw.source_updated_at==null?null:timestamp(raw.source_updated_at),buyer_remark:raw.buyer_remark===undefined?undefined:str(raw.buyer_remark,4000),seller_remark:raw.seller_remark===undefined?undefined:str(raw.seller_remark,4000),remarks_available:raw.remarks_available===undefined?undefined:raw.remarks_available?1:0};
  if(!o.order_id||o.key!==JSON.stringify([o.shop,o.order_id,o.code||'未填编码:'+o.title+':'+o.spec]))throw new Error('订单明细标识与商家编码不一致');
- if(!o.code){
-  o=await resolveMissingImportSku(d,scope,o);
-  if(o.code&&ignoredOrderCode(o.code,await readImportIgnoreRules(d,scope)))return;
-  if(!o.code)ss.push(d.prepare(`SELECT CASE WHEN ${guard} AND EXISTS(SELECT 1 FROM order_sku_matches WHERE scope=? AND source_key=?) THEN json('订单已人工关联编码，请重新导入') ELSE 1 END`).bind(scope,rid,scope,o.key));
- }
+ const sourceKey=o.key;
+ o=await resolveMissingImportSku(d,scope,o);
+ const alias=o.key!==sourceKey;
+ if(alias&&ignoredOrderCode(o.code,await readImportIgnoreRules(d,scope)))return;
+ ss.push(d.prepare(`SELECT CASE WHEN ${guard} AND (SELECT target_key FROM order_sku_matches WHERE scope=? AND source_key=?) IS NOT ?
+  THEN json('订单已人工关联编码，请重新导入') ELSE 1 END`).bind(scope,rid,scope,sourceKey,alias?o.key:null));
  if(!releaseStaged){if(await d.prepare("SELECT 1 FROM import_conflict_groups WHERE scope=? AND order_key=? AND status='pending'").bind(scope,o.key).first()){if(force)throw Error('请先在导入冲突暂存区核对该商品');return;}ss.push(d.prepare(`SELECT CASE WHEN ${guard} AND EXISTS(SELECT 1 FROM import_conflict_groups WHERE scope=? AND order_key=? AND status='pending') THEN json('该商品刚被暂存为冲突，请刷新后核对') ELSE 1 END`).bind(scope,rid,scope,o.key));}
  if(o.shipped_at!=null&&(o.shipped_at<o.order_time||o.shipped_at>now+60000)||o.source_updated_at!=null&&o.source_updated_at>now+60000)throw new Error('发货时间或更新时间无效');
  if(await d.prepare('SELECT 1 FROM work_order_exclusions WHERE scope=? AND shop=? AND order_id=?').bind(scope,o.shop,o.order_id).first())return;
@@ -70,11 +153,33 @@ export async function appendOrderImport(raw:OrderLine&{shared_order_remarks?:boo
  if(unpaidKind==='skip')return;
  const outbound=await readOutboundLink(d,scope,o,rid,ss,guard);
  if(outbound&&(outbound.platform!==o.platform||outbound.quantity!==o.quantity))throw Error('订单 '+o.order_id+' · '+o.code+' 与手动出库的平台或数量不一致（已出库 '+outbound.quantity+'，导入 '+o.quantity+'），请核对出库记录和订单原表');
+ if(!old&&!alias&&!outbound&&(stagedSkuMismatchSiblings.get(ss)?.has(o.key)||await siblingSkuMismatch(d,scope,o)))return;
  const importBasis=outbound&&old?{...o,shipped_at:old.shipped_at}:o;
  let decision=force?'apply':importDecision(old??undefined,importBasis);if(decision==='ignore')return;
  if(unpaidKind==='cancel')decision='apply';
  if(old)guardOrder(d,ss,scope,old,rid,guard);
  else ss.push(d.prepare(`SELECT CASE WHEN ${guard} AND EXISTS(SELECT 1 FROM orders WHERE scope=? AND key=?) THEN json('订单已由另一批次录入，请刷新重试') ELSE 1 END`).bind(scope,rid,scope,o.key));
+ const priorMismatch=old?await d.prepare(`SELECT * FROM order_conflicts WHERE scope=? AND order_key=? AND reason=?`)
+  .bind(scope,o.key,ORDER_SKU_MISMATCH_REASON).first<OrderConflict>():null;
+ const detected=!alias&&!outbound?await readOrderSkuMismatch(d,scope,o,ss):null;
+ const mismatch=!!priorMismatch||!!detected&&!await hasConfirmedSkuRoute(d,scope,o,old);
+ if(mismatch){
+  if(force&&!releaseStaged)throw Error('请先确认正确的销售SKU，再处理该订单');
+  const proposal=detected?{suggested_code:detected.suggestedCode,suggested_name:detected.suggestedName}:readSkuMismatchProposal(priorMismatch);
+  const noShipment=old&&(old.shipped_qty??0)===0&&(old.deducted_qty??0)===0;
+  const shippingOnly=noShipment&&decision==='conflict'&&['未发货','待发货','已付款'].includes(old.status)&&isValid(o.status)
+   &&o.shipped_at!=null&&(old.shipped_at==null||old.shipped_at===o.shipped_at)&&old.quantity===o.quantity&&old.order_time===o.order_time
+   &&normalizeOrderSkuSpec(old.spec)===normalizeOrderSkuSpec(o.spec)&&!sourceNeedsReview(o);
+  // The incoming shipment can become the held fact without accepting a
+  // disputed amount or cost. The complete ERP candidate stays in the conflict.
+  const heldInput=!old||noShipment&&decision==='apply'?o:shippingOnly?{
+   ...o,amount:old.amount,cost:old.cost,refund_amount:undefined,net_amount:undefined,
+  }:null;
+  appendSkuMismatchHold(d,ss,scope,o,old??undefined,proposal,heldInput,now,rid,batch,guard);
+  return;
+ }
+ ss.push(d.prepare(`SELECT CASE WHEN ${guard} AND EXISTS(SELECT 1 FROM order_conflicts WHERE scope=? AND order_key=? AND reason=?)
+  THEN json('已有销售编码与规格待核对，请刷新') ELSE 1 END`).bind(scope,rid,scope,o.key,ORDER_SKU_MISMATCH_REASON));
  if(decision==='conflict'){
   ss.push(d.prepare(`INSERT INTO order_conflicts(scope,order_key,payload,reason,fingerprint,created_at) SELECT ?,?,?,?,?,? WHERE ${guard} ON CONFLICT(scope,order_key) DO UPDATE SET payload=excluded.payload,reason=excluded.reason,fingerprint=excluded.fingerprint,created_at=excluded.created_at`).bind(scope,o.key,JSON.stringify(o),'本次数据与已保存订单不同，缺少可确认先后顺序的更新时间；已保留原订单和库存。',orderFingerprint(old!),now,scope,rid));return;
  }
@@ -113,6 +218,7 @@ export async function appendOrderReview(b:Record<string,any>,d:D1Database,scope:
  if(b.mode==='accept'||b.mode==='keep'){
   const c=await d.prepare('SELECT * FROM order_conflicts WHERE scope=? AND order_key=?').bind(scope,key).first<OrderConflict>();
   if(!c||c.created_at!==b.conflict_at||c.payload!==b.conflict_payload||c.fingerprint!==orderFingerprint(o))throw new Error('待核对数据已更新，请刷新');
+  if(isOrderSkuMismatch(c))throw Error('请先确认正确的销售SKU，再处理该订单');
   ss.push(d.prepare(`SELECT CASE WHEN ${guard} AND NOT EXISTS(SELECT 1 FROM order_conflicts WHERE scope=? AND order_key=? AND payload=? AND created_at=?) THEN json('待核对数据已更新，请刷新') ELSE 1 END`).bind(scope,rid,scope,key,c.payload,c.created_at));
   if(b.mode==='accept'){
    const accepted=JSON.parse(c.payload) as OrderLine;

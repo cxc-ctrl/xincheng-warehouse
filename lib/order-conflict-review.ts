@@ -1,11 +1,16 @@
 import {isValid,money,number,time,type OrderLine} from './model';
 import {sourceDetails} from './order-sources';
 import type {OrderConflict} from './order-policy';
-export const CONFLICT_FILTERS=[['conflict_after_sale','已发货后关闭 / 取消'],['conflict_shipment','新发货信息待核对'],['conflict_cost','ERP成本待核对'],['conflict_time','发货时间待核对'],['conflict_other','其他导入信息待核对']] as const;
+import {ORDER_SKU_MISMATCH_REASON,readSkuMismatchProposal} from './order-sku-mismatch';
+export const CONFLICT_FILTERS=[['conflict_sku','编码与规格不一致'],['conflict_after_sale','已发货后关闭 / 取消'],['conflict_shipment','新发货信息待核对'],['conflict_cost','ERP成本待核对'],['conflict_time','发货时间待核对'],['conflict_other','其他导入信息待核对']] as const;
 export type ConflictCategory=typeof CONFLICT_FILTERS[number][0];
 export type ConflictChange={field:string;before:string;after:string;check:string};
 export type ConflictReview={category:ConflictCategory;label:string;instruction:string;changes:ConflictChange[]};
 export function describeOrderConflict(order:OrderLine,conflict:OrderConflict):ConflictReview{
+ if(conflict.reason===ORDER_SKU_MISMATCH_REASON){
+  const proposed=readSkuMismatchProposal(conflict);
+  return {category:'conflict_sku',label:'编码与规格不一致',instruction:'请核对 ERP 商品规格并确认实际销售 SKU。确认后按订单状态和实物盘点时间处理库存。',changes:proposed?[{field:'销售 SKU',before:order.code,after:proposed.suggested_code+' · '+proposed.suggested_name,check:'核对实际款式和每份数量'}]:[]};
+ }
  let next:OrderLine;try{next=JSON.parse(conflict.payload);if(!next||typeof next!=='object'||Array.isArray(next))throw Error();}catch{return {category:'conflict_other',label:'导入信息需重新核对',instruction:'原始导入内容不完整，请重新导入ERP原表后核对。',changes:[]};}
  const changes:ConflictChange[]=[];
  const add=(key:keyof OrderLine,field:string,check:string,format:(v:any)=>string=String)=>{if(next[key]!==undefined&&(order[key]??null)!==(next[key]??null))changes.push({field,before:order[key]==null?'未提供':format(order[key]),after:next[key]==null?'未提供':format(next[key]),check});};

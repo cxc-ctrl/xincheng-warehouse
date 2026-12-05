@@ -1,5 +1,5 @@
 import {chinaTime,isValid,type OrderLine} from './model';
-import {appendOrderImport} from './order-actions';
+import {appendOrderImport,planOrderSkuMismatchSiblings} from './order-actions';
 import {ignoredOrderCode,readImportIgnoreRules} from './order-scope';
 import {appendAutoPrintAccounting} from './print-accounting';
 import {readOrderRefresh} from './order-refresh';
@@ -83,6 +83,7 @@ export async function appendShopAction(b:Record<string,any>,d:D1Database,scope:s
   }
   if(new Set(lines.map(l=>l.key)).size!==lines.length)throw new Error('所选暂存记录包含重复订单商品，请逐笔核对');
   ss.push(d.prepare(`INSERT INTO batches(scope,id,filename,created_at,total,valid,complete,test_mode) SELECT ?,?,?,?,?,?,1,0 WHERE ${guard}`).bind(scope,batch,'店铺补齐后正式导入',now,lines.length,lines.filter(l=>isValid(l.status)).length,scope,rid));
+  await planOrderSkuMismatchSiblings(d,scope,lines,ss);
   for(const line of lines)await appendOrderImport(line,d,scope,now,rid,batch,ss,guard,v);
   await appendAutoPrintAccounting(d,scope,lines,now,rid,ss,guard);appendShopSnapshots(d,scope,ss,now,rid,guard,lines.map(l=>l.key));return true;
  }

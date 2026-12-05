@@ -59,8 +59,8 @@ function readRemark(raw:string,order:Line,mixed:boolean):Reading{
   for(const color of relevant.positive)positive.add(color);
   for(const color of relevant.excluded)excluded.add(color);
   if(scope==='transparent'&&relevant.positive.length)scopedColor=true;
-  if(relevant.positive.some(c=>c!=='黑'))instructions.add(text.trim());
-  if(maybeColor&&!relevant.positive.length||/(?:待确认|待定|二选一|或者)/.test(text))uncertain=true;
+  instructions.add(text.trim());
+  if(maybeColor&&!relevant.positive.length||/(?:待确认|待定|二选一|或)/.test(text))uncertain=true;
   return true;
  }
  for(const rawClause of cleanRemark(raw).split(/[,，;；。！!?？\n\r]+/)){
@@ -85,8 +85,18 @@ export function transparentDigitColor(order:Line,mixedOrder=false):{status:'stoc
  const buyerCustom=buyer.colors.filter(c=>c!=='黑'),sellerCustom=seller.colors.filter(c=>c!=='黑');
  const disagree=buyer.colors.length>0&&seller.colors.length>0&&(buyerCustom.length!==sellerCustom.length||buyerCustom.some(c=>!sellerCustom.includes(c)));
  const backgroundUnclear=(buyer.unscopedBackground||seller.unscopedBackground)&&!buyer.scopedColor&&!seller.scopedColor;
- if(buyer.uncertain||seller.uncertain||disagree||backgroundUnclear)return {status:'pending',color:'',reason:'透明数字贴备注颜色要求需核对'};
+ const needsColorCheck=buyer.uncertain||seller.uncertain||disagree||backgroundUnclear;
  const nonBlack=[...new Set([...buyerCustom,...sellerCustom])];
- if(nonBlack.length)return {status:'print',color:[...new Set([...buyer.instructions,...seller.instructions])].join('；'),reason:'数字贴自动转打印：透明数字贴备注要求'+nonBlack.map(c=>c+'色').join('、')};
+ if(nonBlack.length){
+  let color=[...new Set([...buyer.instructions,...seller.instructions])].join('；');
+  if(needsColorCheck){
+   const remarks=[[buyer,'买家备注'],[seller,'卖家备注']] as const;
+   const instructions=remarks.flatMap(([remark,label])=>remark.instructions.length?[label+'：'+remark.instructions.join('、')]:[]);
+   color=[...instructions,'打印前核对颜色'].join('；');
+  }
+  const reason='数字贴自动转打印：透明数字贴备注要求'+nonBlack.map(c=>c+'色').join('、')+(needsColorCheck?'；打印前核对颜色':'');
+  return {status:'print',color,reason};
+ }
+ if(needsColorCheck)return {status:'pending',color:'',reason:'透明数字贴备注颜色要求需核对'};
  return {status:'stock',color:'',reason:''};
 }
