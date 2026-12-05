@@ -1,17 +1,41 @@
 'use client';
-import {useEffect,useState} from 'react';
+import {useEffect,useRef,useState} from 'react';
 import {clientId} from '../lib/client-id';
 import {time,chinaTime,localDateTime,type OrderLine} from '../lib/model';
 import type {ImportConflictGroup,StagedImportConflict} from '../lib/import-conflict-types';
 import './import-conflicts.css';
 type Entry=StagedImportConflict&{current_fingerprint:string;current_order:OrderLine|null};
 type Action=(b:Record<string,unknown>,message:string)=>Promise<boolean>;
-export default function ImportConflicts({busy,onAction,refreshKey}:{busy:boolean;onAction:Action;refreshKey:number}){
+export default function ImportConflicts({busy,onAction,refreshKey,focusPendingRequest=0}:{busy:boolean;onAction:Action;refreshKey:number;focusPendingRequest?:number}){
  const [result,setResult]=useState<{rows:Entry[];total:number}>({rows:[],total:0}),[page,setPage]=useState(1),[status,setStatus]=useState('pending'),[error,setError]=useState(''),[loading,setLoading]=useState(false),[open,setOpen]=useState('');
- async function load(){setLoading(true);try{const r=await fetch('/api/warehouse',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'import_conflict_list',request_id:clientId(),page,status})}),d=await r.json() as {error?:string;staged:{rows:Entry[];total:number}};if(!r.ok)throw Error(d.error||'暂存记录读取失败');setResult(d.staged);setError('');}catch(e){setError(e instanceof Error?e.message:'读取失败');}finally{setLoading(false);}}
- useEffect(()=>{void load();},[page,status,refreshKey]);
+ const panel=useRef<HTMLElement>(null),handledFocus=useRef(0),latestLoad=useRef(0);
+ async function load(){
+  const request=++latestLoad.current;
+  setLoading(true);
+  try{
+   const r=await fetch('/api/warehouse',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'import_conflict_list',request_id:clientId(),page,status})});
+   const d=await r.json() as {error?:string;staged:{rows:Entry[];total:number}};
+   if(!r.ok)throw Error(d.error||'暂存记录读取失败');
+   if(request===latestLoad.current){setResult(d.staged);setError('');}
+  }catch(e){if(request===latestLoad.current)setError(e instanceof Error?e.message:'读取失败');}
+  finally{if(request===latestLoad.current)setLoading(false);}
+ }
+ useEffect(()=>{
+  if(focusPendingRequest>handledFocus.current){
+   handledFocus.current=focusPendingRequest;
+   panel.current?.focus({preventScroll:true});
+   panel.current?.scrollIntoView({block:'start'});
+   setOpen('');
+   if(page!==1||status!=='pending'){
+    latestLoad.current++;
+    setStatus('pending');setPage(1);
+    return;
+   }
+  }
+  void load();
+ },[page,status,refreshKey,focusPendingRequest]);
  const pages=Math.max(1,Math.ceil(result.total/20));
- return <section className="panel staged-imports"><div className="staged-heading"><div><h2>导入冲突暂存 <small>{result.total} 组</small></h2><p>正常商品已继续导入。以下同一订单、同一编码的全部冲突行等待核对；暂存不新增出库，原有出库保留。</p></div><select aria-label="导入冲突状态" value={status} disabled={busy||loading} onChange={e=>{setStatus(e.target.value);setPage(1);setOpen('');}}><option value="pending">待核对</option><option value="resolved">已处理记录</option></select><button className="button secondary small" disabled={busy||loading} onClick={()=>void load()}>刷新</button></div>{error&&<p role="alert" className="message error">{error}</p>}{loading&&<p>正在读取…</p>}{!result.rows.length&&!loading&&<p className="muted">暂无{status==='pending'?'待核对的导入冲突':'已处理记录'}。</p>}
+ return <section ref={panel} tabIndex={-1} aria-labelledby="staged-import-heading" className="panel staged-imports"><div className="staged-heading"><div><h2 id="staged-import-heading">导入冲突暂存 <small>{result.total} 组</small></h2><p>正常商品已继续导入。以下同一订单、同一编码的全部冲突行等待核对；暂存不新增出库，原有出库保留。</p></div><select aria-label="导入冲突状态" value={status} disabled={busy||loading} onChange={e=>{setStatus(e.target.value);setPage(1);setOpen('');}}><option value="pending">待核对</option><option value="resolved">已处理记录</option></select><button className="button secondary small" disabled={busy||loading} onClick={()=>void load()}>刷新</button></div>{error&&<p role="alert" className="message error">{error}</p>}{loading&&<p>正在读取…</p>}{!result.rows.length&&!loading&&<p className="muted">暂无{status==='pending'?'待核对的导入冲突':'已处理记录'}。</p>}
  {result.rows.map(g=><div className="staged-group" key={g.id}><div className="staged-heading"><div><code>{g.order_id}</code> · {g.shop||'店铺待补'}<small>{g.code} · {g.filename} · {time(g.created_at)}</small><small>{g.current_order?'原订单已保存，暂存期间保留原出库记录。':'尚未导入该商品，等待核对后处理。'}</small></div><button className="button secondary small" disabled={busy} onClick={()=>setOpen(open===g.id?'':g.id)}>{open===g.id?'收起':'核对明细'}</button></div>{open===g.id&&<ConflictDetail key={g.id} entry={g} busy={busy} onAction={async(b,m)=>{const ok=await onAction(b,m);if(ok){setOpen('');await load();}return ok;}}/>}</div>)}
  {pages>1&&<div className="table-footer"><button className="text-btn" disabled={busy||loading||page<=1} onClick={()=>setPage(page-1)}>上一页</button><span>{page} / {pages}</span><button className="text-btn" disabled={busy||loading||page>=pages} onClick={()=>setPage(page+1)}>下一页</button></div>}</section>;
 }
