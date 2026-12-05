@@ -1,5 +1,20 @@
 import {isValid,type OrderLine} from './model';
 import {monthOf,orderGroup,type FreightBill} from './freight-reconciliation';
+
+type WaybillReviewLine=Pick<OrderLine,'key'|'shop'|'order_id'|'status'|'shipped_qty'|'tracking_numbers'>&{has_waybill?:number};
+export function missingShipmentWaybillLines(orders:readonly WaybillReviewLine[]){
+ const tracked=new Set<string>(),shipped=new Map<string,string>();
+ for(const order of orders){
+  const group=orderGroup(order);
+  if(order.has_waybill===1||order.tracking_numbers?.length)tracked.add(group);
+  if(!isValid(order.status)&&(order.shipped_qty??0)<=0)continue;
+  const current=shipped.get(group);
+  if(current===undefined||order.key<current)shipped.set(group,order.key);
+ }
+ for(const group of tracked)shipped.delete(group);
+ return new Set(shipped.values());
+}
+
 export function unmatchedFreightOrders(orders:OrderLine[],bills:FreightBill[],month:string){
  const billSet=new Set(bills.map(b=>b.tracking)),groups=new Map<string,OrderLine[]>();
  for(const o of orders){const k=orderGroup(o),a=groups.get(k)??[];a.push(o);groups.set(k,a);}

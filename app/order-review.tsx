@@ -17,7 +17,7 @@ import {useState} from 'react';
 import {chinaTime,money,number,time,type OrderLine,type Product,type PhysicalStock,type StockRule} from '../lib/model';
 import {cutoffTime,orderFingerprint,type OrderConflict,type OrderReturn} from '../lib/order-policy';
 import {readSkuMismatchProposal} from '../lib/order-sku-mismatch';
-export default function OrderReview({orderLines,printJob,focusPrintCost=false,focusStockCost=false,orderStocks=[],order,conflict,products,stocks,rules,returns,busy,onAction,ignoreCutoff=false,variants=[],choice}:{orderLines?:OrderLine[];printJob?:PrintJob;focusPrintCost?:boolean;focusStockCost?:boolean;orderStocks?:OrderStock[];variants?:DigitVariant[];choice?:DigitFulfillment;order:OrderLine;conflict?:OrderConflict;products:Product[];stocks:PhysicalStock[];rules:StockRule[];returns:OrderReturn[];busy:boolean;ignoreCutoff?:boolean;onAction:(body:Record<string,unknown>,message:string)=>Promise<boolean>}){
+export default function OrderReview({orderLines,printJob,focusPrintCost=false,focusStockCost=false,missingWaybill=false,focusMissingWaybill=false,onImportOrder,orderStocks=[],order,conflict,products,stocks,rules,returns,busy,onAction,ignoreCutoff=false,variants=[],choice}:{orderLines?:OrderLine[];printJob?:PrintJob;focusPrintCost?:boolean;focusStockCost?:boolean;missingWaybill?:boolean;focusMissingWaybill?:boolean;onImportOrder?:()=>void;orderStocks?:OrderStock[];variants?:DigitVariant[];choice?:DigitFulfillment;order:OrderLine;conflict?:OrderConflict;products:Product[];stocks:PhysicalStock[];rules:StockRule[];returns:OrderReturn[];busy:boolean;ignoreCutoff?:boolean;onAction:(body:Record<string,unknown>,message:string)=>Promise<boolean>}){
  const [returnSets,setReturnSets]=useState('');
  const [shipAt,setShipAt]=useState(''),[returnAt,setReturnAt]=useState(()=>new Date(Date.now()+8*3600000).toISOString().slice(0,19)),[note,setNote]=useState(''),[quantities,setQuantities]=useState<Record<string,string>>({});
  const base={action:'order_review',key:order.key,fingerprint:orderFingerprint(order)},cutoff=cutoffTime(order,products,stocks,rules,ignoreCutoff);
@@ -29,16 +29,18 @@ export default function OrderReview({orderLines,printJob,focusPrintCost=false,fo
  const remaining=items.map(i=>({...i,max:Math.max(0,i.max-returns.filter(r=>r.order_key===order.key&&r.kind===i.kind&&r.code===i.code).reduce((n,r)=>n+r.quantity+(r.damaged??0),0))}));
  const conflictReview=conflict?describeOrderConflict(order,conflict):null;
  const summary=<div className="selected-sku"><ProductImages product={p||{name:order.title}}/><div><strong>{p?.name||order.title||order.code}</strong><code>{order.code||'未填编码'}</code><small>订单 {order.order_id} · {order.shop}</small></div></div>;
+ const waybillNotice=missingWaybill&&<section className="note-box"><h3>缺运单号，打包费无法计算</h3><p>在 ERP 核对实际运单号，再导出并重新导入这笔订单。运单号补齐后，系统会按现有规则计算打包费。</p>{onImportOrder&&<button type="button" className="button secondary" disabled={busy} onClick={onImportOrder}>导入订单</button>}</section>;
+ if(missingWaybill&&focusMissingWaybill)return <div className="modal-form">{summary}{waybillNotice}</div>;
  const proposal=conflict&&readSkuMismatchProposal(conflict);
  if(conflictReview?.category==='conflict_sku'){
   const alreadyShipped=shipped>0||(order.deducted_qty??0)>0||orderStocks.some(s=>s.order_key===order.key&&s.deducted_qty>0);
-  return <div className="modal-form">{summary}<OrderConflictNotice review={conflictReview}/>{alreadyShipped
+  return <div className="modal-form">{summary}{waybillNotice}<OrderConflictNotice review={conflictReview}/>{alreadyShipped
    ?<p className="note-box">这条订单已有发货记录，请先核对实际出库和库存流水，再纠正发货款式。</p>
    :proposal&&conflict?<OrderMatchSku key={order.key} order={order} products={products} rules={rules} stocks={stocks} variants={variants} busy={busy} onAction={onAction} mismatch={{...proposal,...conflict}}/>
    :<p className="note-box">本次导入资料不完整，请重新导入订单后核对。</p>}</div>;
  }
  if(!order.code.trim()&&!conflict){
-  return <div className="modal-form">{summary}{wholePrint||choice?.status==='print'||order.outbound_items
+  return <div className="modal-form">{summary}{waybillNotice}{wholePrint||choice?.status==='print'||order.outbound_items
    ?<p className="note-box">这条明细已有打印或手工出库记录，请先核对实际发货方式。</p>
    :<OrderMatchSku key={order.key} order={order} products={products} rules={rules} stocks={stocks} variants={variants} busy={busy} onAction={onAction}/>}</div>;
  }
@@ -52,6 +54,7 @@ export default function OrderReview({orderLines,printJob,focusPrintCost=false,fo
  if(focusStockCost&&!conflict&&canEnterStockCost)return <div className="modal-form">{summary}{stockCostForm}</div>;
  return <div className="modal-form">
   {summary}
+  {waybillNotice}
   {sourceDetails(order)&&<div className="note-box"><p>{sourceReviewText(order)}</p>{!conflict&&!['已发货','已完成'].includes(order.status)&&order.shipped_at&&!sourceDetails(order)?.shipment_confirmed&&<button className="button secondary" disabled={busy} onClick={()=>void onAction({...base,mode:'source_shipment'},'已确认实际出库，按盘点时间处理库存；收到退货再登记入库。')}>确认确实发货，按盘点时间记录出库</button>}</div>}
   {(wholePrint||automatic||!choice||!!conflict)&&<button className="button secondary" disabled={busy} onClick={markWorkOrder}>工单定制 · 整单忽略</button>}
   {!conflict&&!wholePrint&&!automatic&&!order.outbound_items&&<details className="print-transfer-section" open={needsReplacementReview(order)||undefined}><summary>换款发货 / 确认实际发货款式</summary><ReplacementShipment order={order} products={products} busy={busy} onAction={onAction}/></details>}

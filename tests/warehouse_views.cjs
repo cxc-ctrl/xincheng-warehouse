@@ -10,7 +10,7 @@ function baseline(d,now){const smap=new Map(d.physical.map(s=>[s.code,s])),ps=d.
  await send({action:'physical_product',new_product:true,product:{code:'BOARD',name:'红底白字5cm数字贴（1～20）',quantity:100,count_at:at,cost:.3}});
  await product('SALE','红底白字5cm数字贴（1～10）');await send({action:'stock_rule',sales_codes:['SALE'],items:[{stock_code:'BOARD',per_unit:1}],effective_at:at});await send({action:'digit_color_setup'});
  await product('UNLINKED','未关联');await send({action:'product',new_product:true,product:{code:'DIRECT',name:'独立库存',stock_mode:'direct',quantity:20,count_at:at,cost:2}});
- await imported([{...line('stock','SALE',2,'已发货',at+1000),remarks_available:true},{...line('review','SALE',1,'已发货',at+1000),buyer_remark:'看图',remarks_available:true},{...line('print','DIRECT',4,'已发货',at+1000),remarks_available:true}]);
+ await imported([{...line('stock','SALE',2,'已发货',at+1000),remarks_available:true,tracking_numbers:['SF10000000001']},{...line('review','SALE',1,'已发货',at+1000),buyer_remark:'看图',remarks_available:true,tracking_numbers:['SF10000000002']},{...line('print','DIRECT',4,'已发货',at+1000),remarks_available:true,tracking_numbers:['SF10000000003']}]);
  sql.prepare("UPDATE digit_fulfillment_rules SET allocated_qty=1 WHERE scope='isolated' AND order_key IN(SELECT key FROM orders WHERE order_id='stock')").run();
  let full=await data();const lines=full.orders.filter(o=>o.order_id==='print');await send({action:'print_transfer',shop:'isolated',order_id:'print',basis:printBasis(lines),updated_at:0,note:'打印',quick:true});
  full=await data();const snapshot=JSON.stringify(full),dashboard=await get('dashboard'),lean=await get('products'),now=dashboard.dashboard.asOf;
@@ -35,6 +35,14 @@ function baseline(d,now){const smap=new Map(d.physical.map(s=>[s.code,s])),ps=d.
  assert.equal(stale.costReviews,1,'obsolete basis requires cost review');
  assert.equal(stale.reviews,dashboard.dashboard.reviews,'cost and existing review on the same line are counted once');
  assert.equal(stale.orderAttention,dashboard.dashboard.orderAttention);
+ const missingWaybill={...line('no-waybill','DIRECT',1,'已发货',at+2000),cost:2};
+ await imported([missingWaybill]);
+ const pendingWaybill=(await get('dashboard')).dashboard;
+ assert.equal(pendingWaybill.reviews,stale.reviews+1);
+ assert.equal(pendingWaybill.costReviews,stale.costReviews);
+ await imported([{...missingWaybill,tracking_numbers:['SF10000000004']}]);
+ assert.equal((await get('dashboard')).dashboard.reviews,stale.reviews,'a reimport with the actual waybill clears the review');
+ assert.equal(sql.prepare("SELECT count(*) n FROM movements WHERE reference=? AND delta<0").get(missingWaybill.key).n,1,'adding a waybill does not repeat stock deduction');
  const bad=await route.GET(new Request('http://isolated.test/api/warehouse?view=wrong'));assert.equal(bad.status,400);
  console.log('PASS: dashboard parity, shared/digit/direct/print routes, scoped order review, all module views, small summary and read-only data invariance');
 })();

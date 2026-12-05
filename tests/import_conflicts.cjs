@@ -3,8 +3,8 @@ const path=require('path'),{DOMParser}=require('@xmldom/xmldom');
 const {parseOrders}=load(path.join(root,'lib/xlsx.ts')),{xlsxBytes}=load(path.join(root,'lib/export-xlsx.ts')),{orderFingerprint}=load(path.join(root,'lib/order-policy.ts')),{buildFreightAnalysis}=load(path.join(root,'lib/freight-reconciliation.ts'));
 const {readFastWarehouseView}=load(path.join(root,'lib/warehouse-views.ts'));
 const xml=s=>new DOMParser().parseFromString(s,'application/xml'),at=Date.now()-1000000,date=n=>new Date(n+8*3600000).toISOString().slice(0,19).replace('T',' ');
-const headers=['订单号','商家编码','数量','订单状态','下单时间','店铺编码','商品标题','规格','实付金额(元)','成本(元)','发货时间','退款金额','净实收金额','卖家备注'];
-const row=(code,status='已发货',n=1)=>['MULTI',code,n,status,date(at+1000),'isolated',code,'100贴',20,1,date(at+2000),0,20,''];
+const headers=['订单号','商家编码','数量','订单状态','下单时间','店铺编码','商品标题','规格','实付金额(元)','成本(元)','发货时间','退款金额','净实收金额','卖家备注','运单号'];
+const row=(code,status='已发货',n=1)=>['MULTI',code,n,status,date(at+1000),'isolated',code,'100贴',20,1,date(at+2000),0,20,'','SF10000000001'];
 const file=rows=>new File([xlsxBytes([{name:'订单数据',rows:[headers,...rows]}])],'synthetic-conflict.xlsx');
 const one=async(q,...args)=>sql.prepare(q).get(...args);
 (async()=>{

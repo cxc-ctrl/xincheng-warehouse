@@ -1,7 +1,7 @@
 const {assert,load,root,line}=require('./isolated-harness.cjs');
 const {describeOrderConflict}=load(root+'/lib/order-conflict-review.ts');
 const {indexOrderFilters,filterReviewOrders}=load(root+'/lib/order-review-filters.ts');
-const at=Date.now()-60000,base={...line('A','SKU',1,'已发货',at),shipped_qty:1,shipped_at:at+1000,cost:.65};
+const at=Date.now()-60000,base={...line('A','SKU',1,'已发货',at),shipped_qty:1,shipped_at:at+1000,cost:.65,tracking_numbers:['SF10000000001']};
 function review(old,next){return describeOrderConflict(old,{order_key:old.key,payload:JSON.stringify(next),reason:'legacy generic message',fingerprint:'',created_at:at});}
 const a=review(base,{...base,status:'已关闭'});assert.equal(a.category,'conflict_after_sale');assert.match(a.instruction,/实际收到退货/);assert.equal(a.changes[0].before,'已发货');assert.equal(a.changes[0].after,'已关闭');
 const cost=review(base,{...base,cost:1});assert.equal(cost.category,'conflict_cost');assert.equal(cost.changes[0].before,'¥0.65');assert.equal(cost.changes[0].after,'¥1.00');
@@ -44,4 +44,16 @@ assert.equal(combined.counts.costReview,2);
 assert.equal(combined.counts.pending,2);
 assert.deepEqual(filterReviewOrders(combined.rows,['costReview'],'').map(o=>o.key),[printed.key,stock.key]);
 assert.deepEqual([...combined.stockCosts],[stock.key]);
+const missing={...base,order_id:'NO-WAYBILL',key:'first',tracking_numbers:[]};
+const knownWaybill={...base,order_id:'WAYBILL',key:'third',tracking_numbers:[]};
+const waybills=costs([
+ missing,{...missing,key:'second'},
+ {...missing,shop:'another-shop',key:'another-shop'},
+ knownWaybill,{...knownWaybill,key:'fourth',tracking_numbers:base.tracking_numbers},
+ {...missing,order_id:'PRE-SHIPMENT',key:'not-shipped',status:'未发货',shipped_at:null,shipped_qty:0},
+]);
+assert.equal(waybills.counts.missingWaybill,2);
+assert.equal(waybills.counts.pending,2);
+assert.equal(waybills.counts.costReview,0);
+assert.deepEqual(filterReviewOrders(waybills.rows,['missingWaybill'],'').map(o=>o.key),['first','another-shop']);
 console.log('PASS per-field before/after, actionable checks, combined shipment/cost, refund-safe wording, malformed payloads, exclusive classification and filter counts');

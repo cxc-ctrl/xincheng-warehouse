@@ -3,8 +3,9 @@ import type {DigitIssue} from './order-issues';
 import {manualStockCost} from './manual-stock-cost';
 import {CONFLICT_FILTERS,type ConflictReview} from './order-conflict-review';
 import {orderGroup} from './freight-reconciliation';
+import {missingShipmentWaybillLines} from './freight-missing';
 export const MAIN_ORDER_FILTERS=[['all','全部订单'],['print','已安排打印'],['missing','未建立对应库存'],['unknown','备注无法识别'],['spec','规格 / 数量需核对']] as const;
-export const EXTRA_ORDER_FILTERS=[...CONFLICT_FILTERS,['unmatched','未匹配商品'],['missingSku','缺商家编码'],['cost','已人工核算'],['costReview','成本待核对'],['count','待盘点'],['audit','已扣记录待复核'],['suggest','建议整单打印'],['other','其他待核对'],['pending','全部待核对'],['valid','有效订单']] as const;
+export const EXTRA_ORDER_FILTERS=[...CONFLICT_FILTERS,['unmatched','未匹配商品'],['missingSku','缺商家编码'],['missingWaybill','缺运单号'],['cost','已人工核算'],['costReview','成本待核对'],['count','待盘点'],['audit','已扣记录待复核'],['suggest','建议整单打印'],['other','其他待核对'],['pending','全部待核对'],['valid','有效订单']] as const;
 export type OrderFilter=typeof MAIN_ORDER_FILTERS[number][0]|typeof EXTRA_ORDER_FILTERS[number][0];
 export const DEFAULT_ORDER_FILTERS:OrderFilter[]=['pending'];
 const issueFilter:Record<DigitIssue['label'],OrderFilter>={'缺货':'other','未建对应库存':'missing','备注无法识别':'unknown','规格 / 数量需核对':'spec','待盘点':'count','已扣记录待复核':'audit','建议整单打印':'suggest','发货方式需核对':'other'};
@@ -49,11 +50,13 @@ export function indexOrderFilters(orders:OrderLine[],choices:Map<string,{status:
  const seen=new Set<string>(),rows:{order:OrderLine;filters:Set<OrderFilter>}[]=[];
  const printCosts=new Set(pendingPrintCostLines(orders).values());
  const stockCosts=pendingStockCostLines(orders,known,new Set([...choices].filter(([,choice])=>choice.status==='pending').map(([key])=>key)));
+ const missingWaybills=missingShipmentWaybillLines(orders);
  const counts=Object.fromEntries([...MAIN_ORDER_FILTERS,...EXTRA_ORDER_FILTERS].map(([id])=>[id,0])) as Record<OrderFilter,number>;
  for(const order of orders){if(seen.has(order.key))continue;seen.add(order.key);const filters=new Set<OrderFilter>(['all']);
   if(isValid(order.status))filters.add('valid');
   if(choices.get(order.key)?.status==='print')filters.add('print');
   if(missingOrderSku(order)){filters.add('missingSku');filters.add('pending');}
+  if(missingWaybills.has(order.key)){filters.add('missingWaybill');filters.add('pending');}
   if(printCosts.has(order.key)||stockCosts.has(order.key)){filters.add('costReview');filters.add('pending');}
   if(order.fulfillment_mode!=='print'&&manualStockCost(order)!=null)filters.add('cost');
   const issue=issues.get(order.key);if(issue&&(issue.label!=='缺货'||reviews.has(order.key)))filters.add(issueFilter[issue.label]);
@@ -62,7 +65,7 @@ export function indexOrderFilters(orders:OrderLine[],choices:Map<string,{status:
   if(reviews.has(order.key)){filters.add('pending');if(!issue&&!filters.has('unmatched')&&!filters.has('missingSku')&&!conflict)filters.add('other');}
   for(const id of filters)counts[id]++;rows.push({order,filters});
  }
- return {rows,counts,printCosts,stockCosts};
+ return {rows,counts,printCosts,stockCosts,missingWaybills};
 }
 export function filterReviewOrders(rows:ReturnType<typeof indexOrderFilters>['rows'],selected:OrderFilter[],search:string){
  const q=search.trim().toLowerCase();return rows.filter(r=>selected.some(id=>r.filters.has(id))&&(!q||[r.order.code,r.order.title,r.order.spec,r.order.order_id,r.order.shop,r.order.buyer_remark,r.order.seller_remark].join(' ').toLowerCase().includes(q))).map(r=>r.order);

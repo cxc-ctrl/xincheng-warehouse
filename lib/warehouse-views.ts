@@ -1,6 +1,7 @@
 import {manualStockCost} from './manual-stock-cost';
 import {readHistoricalCountedKeys} from './historical-counted-orders';
 import {isUnmatchedOrder,missingOrderSku,pendingPrintCostLines,pendingStockCostLines} from './order-review-filters';
+import {missingShipmentWaybillLines} from './freight-missing';
 import {enrichPrinting,type PrintAccountingJob} from './printing-actions';
 import {uncountedInventory} from './uncounted-inventory';
 import {readAlertPolicy} from './stock-alert-policy';
@@ -23,6 +24,7 @@ import {warehouseCatalog,inventoryLedger,recipeStock,stockReadiness,summarize,ty
 export const WAREHOUSE_VIEWS=['receiving','ignoreRules','dashboard','stockAlerts','products','paper','purchasing','digitRules','history','shops','printing','import','analysis','freightCheck','all','order','inventoryExport'] as const;
 export type WarehouseView=typeof WAREHOUSE_VIEWS[number];
 export type DashboardSummary={stockAlerts:StockAlertSnapshot;skuCount:number;categories:number;counted:number;link:number;count:number;uncounted:number;excludedUncounted?:number;qty:number;orderCount:number;alerts:number;reviews:number;stagedConflicts:number;costReviews:number;unmatched:number;orderAttention:number;top:{code:string;name:string;qty:number}[];movements:{id:string;code:string;name:string;type:string;delta:number;unit:string;note:string;at:number}[];asOf:number};
+type SummaryOrder=OrderLine&{digit_status?:string;has_waybill?:number};
 
 async function catalog(d:D1Database,scope:string,images=true){
  const r=await d.batch([d.prepare('SELECT * FROM products WHERE scope=? ORDER BY category,name,code').bind(scope),d.prepare('SELECT * FROM physical_stocks WHERE scope=? ORDER BY name,code').bind(scope),d.prepare('SELECT sales_code,stock_code,per_unit FROM stock_rules WHERE scope=? ORDER BY sales_code,stock_code').bind(scope)]);
@@ -39,9 +41,10 @@ async function movements(d:D1Database,scope:string,limit=300){return (await d.pr
 // Stock demand and review flags require every order, but not notes, money,
 // freight bills or printing estimate snapshots. Keep actual digit-board routes.
 async function stockOrders(d:D1Database,scope:string,includePrintCosts=false){
- const costs=includePrintCosts?'o.cost,o.unit_cost_snapshot,':'';
+ const reviewFields=includePrintCosts?`o.cost,o.unit_cost_snapshot,
+  EXISTS(SELECT 1 FROM order_waybills w WHERE w.scope=o.scope AND w.order_key=o.key) AS has_waybill,`:'';
  const r=await d.batch([
-  d.prepare("SELECT o.key,o.code,o.shop,o.order_id,o.title,o.spec,o.buyer_remark,o.seller_remark,o.remarks_available,o.quantity,o.status,o.order_time,o.shipped_at,o.shipped_qty,o.review,"+costs+"o.manual_stock_cost_cents,o.manual_stock_cost_basis,o.cutoff_ack_at,o.deducted_qty,CASE WHEN f.status='print' OR (j.order_id IS NOT NULL AND (COALESCE(j.accounting_mode,'whole')!='sku' OR EXISTS(SELECT 1 FROM json_each(j.member_keys) WHERE value=o.key))) THEN 'print' ELSE 'stock' END fulfillment_mode,f.status digit_status FROM orders o LEFT JOIN digit_fulfillments f ON f.scope=o.scope AND f.order_key=o.key LEFT JOIN print_jobs j ON j.scope=o.scope AND j.shop=o.shop AND j.order_id=o.order_id WHERE o.scope=? ORDER BY o.order_time DESC").bind(scope),
+  d.prepare("SELECT o.key,o.code,o.shop,o.order_id,o.title,o.spec,o.buyer_remark,o.seller_remark,o.remarks_available,o.quantity,o.status,o.order_time,o.shipped_at,o.shipped_qty,o.review,"+reviewFields+"o.manual_stock_cost_cents,o.manual_stock_cost_basis,o.cutoff_ack_at,o.deducted_qty,CASE WHEN f.status='print' OR (j.order_id IS NOT NULL AND (COALESCE(j.accounting_mode,'whole')!='sku' OR EXISTS(SELECT 1 FROM json_each(j.member_keys) WHERE value=o.key))) THEN 'print' ELSE 'stock' END fulfillment_mode,f.status digit_status FROM orders o LEFT JOIN digit_fulfillments f ON f.scope=o.scope AND f.order_key=o.key LEFT JOIN print_jobs j ON j.scope=o.scope AND j.shop=o.shop AND j.order_id=o.order_id WHERE o.scope=? ORDER BY o.order_time DESC").bind(scope),
   d.prepare("SELECT r.order_key,r.stock_code,1.0*r.per_unit*COALESCE(r.allocated_qty,o.quantity)/o.quantity AS per_unit,COALESCE(r.allocated_qty,o.quantity)*r.per_unit quantity FROM digit_fulfillment_rules r JOIN digit_fulfillments f ON f.scope=r.scope AND f.order_key=r.order_key JOIN orders o ON o.scope=r.scope AND o.key=r.order_key WHERE r.scope=? AND f.status IN('auto','manual')").bind(scope),
   d.prepare('SELECT order_key FROM order_conflicts WHERE scope=?').bind(scope),
   d.prepare('SELECT import_test_mode FROM warehouse_settings WHERE scope=?').bind(scope),
@@ -51,10 +54,10 @@ async function stockOrders(d:D1Database,scope:string,includePrintCosts=false){
  const parts=new Map<string,{stock_code:string;per_unit:number;quantity:number}[]>();
  for(const raw of r[1].results as {order_key:string;stock_code:string;per_unit:number;quantity:number}[]){const {order_key,...item}=raw,a=parts.get(order_key)??[];a.push(item);parts.set(order_key,a);}
  const historical=await readHistoricalCountedKeys(d,scope);
- const orders=(r[0].results as (OrderLine&{digit_status?:string})[]).map(o=>({...o,historical_counted:historical.has(o.key),...(o.digit_status?{stock_items:parts.get(o.key)??[]}:{})}));
+ const orders=(r[0].results as SummaryOrder[]).map(o=>({...o,historical_counted:historical.has(o.key),...(o.digit_status?{stock_items:parts.get(o.key)??[]}:{})}));
  return {orders:r[5]?enrichPrinting(orders,r[5].results as PrintAccountingJob[],false):orders,conflicts:r[2].results as {order_key:string}[],importConflicts:r[4].results as {order_key:string}[],importTestMode:(r[3].results[0] as {import_test_mode?:number}|undefined)?.import_test_mode===1};
 }
-export function dashboardSummary(c:{products:Product[];physical:PhysicalStock[];rules:StockRule[]},s:{orders:(OrderLine&{digit_status?:string})[];conflicts:{order_key:string}[];importConflicts?:{order_key:string}[];importTestMode:boolean},recent:any[],now=Date.now(),purchases:Purchase[]=[],policy?:AlertDemandContext):DashboardSummary{
+export function dashboardSummary(c:{products:Product[];physical:PhysicalStock[];rules:StockRule[]},s:{orders:SummaryOrder[];conflicts:{order_key:string}[];importConflicts?:{order_key:string}[];importTestMode:boolean},recent:any[],now=Date.now(),purchases:Purchase[]=[],policy?:AlertDemandContext):DashboardSummary{
  const smap=new Map(c.physical.map(s=>[s.code,s])),bySku=new Map<string,StockRule[]>();for(const r of c.rules){const a=bySku.get(r.sales_code)??[];a.push(r);bySku.set(r.sales_code,a);}
  const products=c.products.map(p=>recipeStock(p,bySku.get(p.code)??[],smap)),pmap=new Map(products.map(p=>[p.code,p])),warehouse=warehouseCatalog(c.products,c.physical,c.rules),ledger=inventoryLedger(c.products,c.physical,c.rules);
  const states=warehouse.products.map(p=>stockReadiness(p,bySku.get(p.code)??[],smap)),stats=summarize(products,s.orders,30,now),conflicts=new Set(s.conflicts.map(c=>c.order_key));
@@ -65,7 +68,7 @@ export function dashboardSummary(c:{products:Product[];physical:PhysicalStock[];
   ...pendingPrintCostLines(s.orders).values(),
   ...pendingStockCostLines(s.orders,pmap,new Set(s.orders.filter(o=>o.digit_status==='pending').map(o=>o.key))),
  ]);
- const reviewKeys=new Set([...reviewOrders.map(o=>o.key),...costReviews,...s.orders.filter(missingOrderSku).map(o=>o.key)]);
+ const reviewKeys=new Set([...reviewOrders.map(o=>o.key),...costReviews,...missingShipmentWaybillLines(s.orders),...s.orders.filter(missingOrderSku).map(o=>o.key)]);
  const stagedConflicts=s.importConflicts??[];
  const unmatchedOrders=s.orders.filter(o=>isUnmatchedOrder(o,pmap)),unmatched=unmatchedOrders.length;
  const orderAttention=new Set([...reviewKeys,...stagedConflicts.map(group=>group.order_key),...unmatchedOrders.map(o=>o.key)]).size;
