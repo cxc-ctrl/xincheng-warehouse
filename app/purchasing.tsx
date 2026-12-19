@@ -6,7 +6,7 @@ import {chinaMonth,purchaseStatus,type Purchase,type PurchaseList} from '../lib/
 import {clientId} from '../lib/client-id';
 import './purchasing.css';
 
-async function read(body:Record<string,unknown>,signal?:AbortSignal){const r=await fetch('/api/warehouse',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...body,request_id:clientId()}),signal});const data=await r.json() as {error?:string;purchases:PurchaseList;defaults:{supplier:string;unit:string;unit_price:number|null;first:boolean}};if(!r.ok)throw new Error(data.error||'采购资料加载失败');return data;}
+async function read(body:Record<string,unknown>,signal?:AbortSignal){const r=await fetch('/xcWarehouse/api/warehouse',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...body,request_id:clientId()}),signal});const data=await r.json() as {error?:string;purchases:PurchaseList;defaults:{supplier:string;unit:string;unit_price:number|null;first:boolean}};if(!r.ok)throw new Error(data.error||'采购资料加载失败');return data;}
 const key=(r:Pick<InventoryRow,'kind'|'code'>)=>JSON.stringify([r.kind,r.code]);
 type Props={receiving?:boolean;focus?:{kind:"physical"|"product";code:string;nonce:number};visible:boolean;rows:InventoryRow[];target:InventoryRow|null|undefined;close:()=>void;open:()=>void;busy:boolean;error:string;onAction:(body:Record<string,unknown>,message:string)=>Promise<boolean>;onCount:(r:InventoryRow)=>void};
 export default function Purchasing({receiving=false,focus,visible,rows,target,close,open,busy,error,onAction,onCount}:Props){

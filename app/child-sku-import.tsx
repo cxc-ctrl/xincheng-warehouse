@@ -33,7 +33,7 @@ export default function ChildSkuImport({products,stocks,busy,onAction,initialImp
  }
  function pager(index:number,total:number,set:(n:number)=>void){return total>20?<div className="child-import-pages"><button className="button secondary small" disabled={index===0} onClick={()=>set(index-1)}>上一页</button><span>{index+1} / {Math.ceil(total/20)}</span><button className="button secondary small" disabled={(index+1)*20>=total} onClick={()=>set(index+1)}>下一页</button></div>:null;}
  return <section className="panel child-import">
-  <div className="section-heading"><div><h2>用Excel设置子SKU与库存</h2><p className="muted">一行填一个对应关系：卖哪个SKU，发哪种实物，扣几个。</p></div><a className="button secondary" href="/templates/子SKU库存关联模板.xlsx" download><Download size={17}/>下载填写模板</a></div>
+  <div className="section-heading"><div><h2>用Excel设置子SKU与库存</h2><p className="muted">一行填一个对应关系：卖哪个SKU，发哪种实物，扣几个。</p></div><a className="button secondary" href="/xcWarehouse/templates/子SKU库存关联模板.xlsx" download><Download size={17}/>下载填写模板</a></div>
   <div className="child-import-body">
    {onBack&&<button className="text-btn" disabled={locked} onClick={onBack}>返回新品资料导入</button>}
    <div className="child-import-guide"><strong>先填表，再核对，最后导入</strong><p>销售SKU编码使用ERP商家编码。子SKU编码代表仓库实际货品，例如“红色15cm数字贴1–2”。一个销售SKU要发5种纸张，就填写5行。</p><p>同一子SKU的真实库存只填一次，其他行留空；重复填写相同数量也只记一次。每份扣减数量单独填写，不能用仓库总数代替。</p></div>

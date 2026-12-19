@@ -13,7 +13,7 @@ export default function ImportConflicts({busy,onAction,refreshKey,focusPendingRe
   const request=++latestLoad.current;
   setLoading(true);
   try{
-   const r=await fetch('/api/warehouse',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'import_conflict_list',request_id:clientId(),page,status})});
+   const r=await fetch('/xcWarehouse/api/warehouse',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'import_conflict_list',request_id:clientId(),page,status})});
    const d=await r.json() as {error?:string;staged:{rows:Entry[];total:number}};
    if(!r.ok)throw Error(d.error||'暂存记录读取失败');
    if(request===latestLoad.current){setResult(d.staged);setError('');}

@@ -1,3 +1,4 @@
+import {siteOrigin} from '../../../lib/warehouse-auth';
 import {syncPhysicalCosts} from '../../../lib/product-sync-costs';
 import {packWarehouse} from '../../../lib/warehouse-transport';
 import {appendManualOutbound} from '../../../lib/manual-outbound';
@@ -78,7 +79,7 @@ async function refreshAutomaticCosts(d:D1Database,scope:string,b:Record<string,a
  if(['digit_recheck','product_center_sync','print_rule_save','print_rule_match','print_catalog','print_size_rule','print_paper_settings','print_transfer','digit_print','order_review','shop_release','product','import_conflict_resolve'].includes(b.action))await settleAutomaticPrintCosts(d,scope);
 }
 export async function POST(req:Request):Promise<Response>{try{
- const sync=trustedSync(req),user=sync?sessionUser():await getChatGPTUser();if(!user)return json({error:"请先登录"},401);const origin=req.headers.get("origin");if(origin&&origin!==new URL(req.url).origin&&origin!==process.env.WAREHOUSE_PUBLIC_URL)return json({error:"来源不允许"},403);
+ const sync=trustedSync(req),user=sync?sessionUser():await getChatGPTUser();if(!user)return json({error:"请先登录"},401);const origin=req.headers.get("origin");if(origin&&!siteOrigin(req,origin))return json({error:"来源不允许"},403);
  const raw=await req.text();if(raw.length>1000000)return json({error:"请求过大，请分批导入"},413);const b=JSON.parse(raw),scope=user.userId,now=Date.now();let d=db();const rid=str(b.request_id,200);if(!rid)throw new Error("缺少操作编号");
  if(sync&&!['product_center_sync_preview','product_center_sync','product_center_costs','product_center_sync_costs'].includes(b.action))return json({error:'同步凭证仅可用于产品资料同步'},403);
  if(b.action==='digit_rules_preview')return json({ok:true,digitImportPreview:await previewDigitRuleImport(d,scope,b.file)});

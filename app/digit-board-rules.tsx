@@ -10,7 +10,7 @@ export default function DigitBoardRules(){
  const [search,setSearch]=useState(''),[missingOnly,setMissingOnly]=useState(false),[page,setPage]=useState(1);
  useEffect(()=>{const controller=new AbortController();setLoading(true);setError('');
   void (async()=>{try{
-   const response=await fetch('/api/warehouse',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'digit_rules_export',request_id:clientId()}),signal:controller.signal});
+   const response=await fetch('/xcWarehouse/api/warehouse',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'digit_rules_export',request_id:clientId()}),signal:controller.signal});
    const result=await response.json() as {error?:string;digitRuleExport?:DigitRuleExport};
    if(!response.ok||result.digitRuleExport?.format!=='warehouse-digit-rules')throw new Error(result.error||'读取版面扣减规则失败');
    if(!controller.signal.aborted)setSnapshot(result.digitRuleExport);

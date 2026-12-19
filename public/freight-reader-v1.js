@@ -1,5 +1,5 @@
 /* Local SheetJS 0.20.3 parser. Bill contents stay in this browser. */
-importScripts('/vendor/xlsx-0.20.3.full.min.js');
+importScripts('/xcWarehouse/vendor/xlsx-0.20.3.full.min.js');
 self.onmessage=async({data})=>{try{
  const file=data.file;if(!file||file.size>40*1024*1024)throw Error('单份账单不能超过40MB，请拆分后上传');
  const book=XLSX.read(await file.arrayBuffer(),{type:'array',cellFormula:false,cellHTML:false,cellStyles:false,dense:true,raw:true});

@@ -7,8 +7,8 @@ export default function LoginForm(){
  async function submit(e:React.FormEvent){
   e.preventDefault();if(busy)return;setBusy(true);setError('');
   try{
-   const response=await fetch('/api/session',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password})});
-   const data=await response.json() as {error?:string};if(!response.ok)throw Error(data.error??'登录失败');window.location.replace('/');
+   const response=await fetch('/xcWarehouse/api/session',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password})});
+   const data=await response.json() as {error?:string};if(!response.ok)throw Error(data.error??'登录失败');window.location.replace('/xcWarehouse/');
   }catch(e){setError(e instanceof Error?e.message:'无法连接，请稍后重试');setBusy(false)}
  }
  return <main className="warehouse-login"><form onSubmit={submit}>

@@ -14,7 +14,7 @@ type Props={data:PrintData;busy:boolean;onAction:(b:Record<string,unknown>,messa
 export default function DigitRules({data,busy,onAction}:Props){
  const [tab,setTab]=useState<'remarks'|'conditions'|'boards'>('remarks'),[exporting,setExporting]=useState(false),[error,setError]=useState(''),[message,setMessage]=useState('');
  async function exportRules(){setExporting(true);setError('');setMessage('');try{
-  const response=await fetch('/api/warehouse',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'digit_rules_export',request_id:clientId()})});
+  const response=await fetch('/xcWarehouse/api/warehouse',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'digit_rules_export',request_id:clientId()})});
   const result=await response.json() as {error?:string;digitRuleExport:DigitRuleExport};if(!response.ok)throw new Error(result.error||'导出失败，请重试');
   const snapshot=result.digitRuleExport;if(snapshot?.format!=='warehouse-digit-rules')throw new Error('规则文件格式异常，请刷新后重试');
   const filename='数字贴规则_'+new Date(Date.parse(snapshot.exported_at)+8*3600000).toISOString().slice(0,19).replace('T','_').replaceAll(':','-')+'.json';

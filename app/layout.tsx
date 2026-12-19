@@ -5,8 +5,8 @@ export const metadata: Metadata = {
   title: "现货仓库 · 库存管理",
   description: "独立 SKU 盘点、入库与 ERP 订单库存管理。",
   icons: {
-    icon: "/favicon.svg",
-    shortcut: "/favicon.svg",
+    icon: "/xcWarehouse/favicon.svg",
+    shortcut: "/xcWarehouse/favicon.svg",
   },
 };
 

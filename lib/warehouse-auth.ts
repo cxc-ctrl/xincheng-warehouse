@@ -16,8 +16,8 @@ export async function checkPassword(password:string){
 }
 export function trustedSync(req:Request){const expected=process.env.WAREHOUSE_SYNC_TOKEN,provided=req.headers.get('x-warehouse-sync-token');return !!expected&&expected.length>=32&&!!provided&&provided.length<=200&&equal(expected,provided);}
 export function sessionUser(){return {userId:'local_seedy',displayName:'仓库管理员',email:'warehouse@local.internal',fullName:'仓库管理员'};}
-export function allowedOrigin(req:Request){const origin=req.headers.get('origin');return !!origin&&(origin===new URL(req.url).origin||origin===process.env.WAREHOUSE_PUBLIC_URL);}
-export function cookieOptions(){return {httpOnly:true,sameSite:'lax' as const,secure:process.env.WAREHOUSE_PUBLIC_URL?.startsWith('https://')??false,path:'/',maxAge:SESSION_SECONDS};}
+export function allowedOrigin(req:Request){const origin=req.headers.get('origin');return !!origin&&(siteOrigin(req,origin));}
+export function cookieOptions(){return {httpOnly:true,sameSite:'lax' as const,secure:true,path:'/xcWarehouse/',maxAge:SESSION_SECONDS};}
 // One self-hosted process. Fixed-length windows avoid retaining arbitrary addresses.
 const failures=new Map<string,{count:number;until:number}>();
 export function loginRateLimited(ip:string,now=Date.now()){
@@ -26,3 +26,9 @@ export function loginRateLimited(ip:string,now=Date.now()){
 }
 export function loginFailure(ip:string,now=Date.now()){for(const key of [ip,'*']){const old=failures.get(key);failures.set(key,{count:(old&&old.until>now?old.count:0)+1,until:old&&old.until>now?old.until:now+15*60000});}}
 export function loginSuccess(ip:string){failures.delete(ip);}
+
+export function siteOrigin(req: Request, origin: string) {
+  if (origin === new URL(req.url).origin || origin === process.env.WAREHOUSE_PUBLIC_URL) return true;
+  return ['https://admin.qiyinbz.com','https://private.qiyinbz.com','https://private.qiyinbz.com:41287'].includes(origin)
+    && new URL(origin).host === req.headers.get('host');
+}

@@ -13,7 +13,7 @@ export default function MovementHistoryPanel({revision,onReview,snapshotExport}:
  useEffect(()=>{
   const criteria=JSON.stringify([query,page,orderPage,size]),controller=new AbortController();setLoading(true);setError('');if(lastCriteria.current!==criteria)setResult(null);lastCriteria.current=criteria;
   const params=new URLSearchParams({q:query,page:String(page),order_page:String(orderPage),size:String(size),as_of:String(asOf)});
-  void fetch('/api/warehouse/history?'+params,{signal:controller.signal,cache:'no-store'}).then(async response=>{
+  void fetch('/xcWarehouse/api/warehouse/history?'+params,{signal:controller.signal,cache:'no-store'}).then(async response=>{
    const value=await response.json() as MovementHistory&{error?:string};if(!response.ok)throw new Error(value.error||'库存流水加载失败');
    if(!controller.signal.aborted)setResult(value);
   }).catch(e=>{if(!controller.signal.aborted)setError(e instanceof Error?e.message:'加载失败，请重试');}).finally(()=>{if(!controller.signal.aborted)setLoading(false);});

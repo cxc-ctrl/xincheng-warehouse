@@ -4,7 +4,7 @@ import {clientId} from '../lib/client-id';
 import {time} from '../lib/model';
 import type {ImportIgnoreRule} from '../lib/order-scope';
 type Preview={pattern:string;mode:string;count:number;blocked:number;basis:string;sample:{code:string;title:string;shop:string;order_id:string}[]};
-async function read(body:Record<string,unknown>){const r=await fetch('/api/warehouse',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...body,request_id:clientId()})}),d=await r.json() as {rules:ImportIgnoreRule[];ignored:number;preview:Preview;error?:string};if(!r.ok)throw Error(d.error||'读取失败');return d;}
+async function read(body:Record<string,unknown>){const r=await fetch('/xcWarehouse/api/warehouse',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...body,request_id:clientId()})}),d=await r.json() as {rules:ImportIgnoreRule[];ignored:number;preview:Preview;error?:string};if(!r.ok)throw Error(d.error||'读取失败');return d;}
 export default function ImportIgnoreRules({busy,error:serverError,onAction}:{busy:boolean;error:string;onAction:(b:Record<string,unknown>,message:string)=>Promise<boolean>}){
  const [rules,setRules]=useState<ImportIgnoreRule[]>([]),[ignored,setIgnored]=useState(0),[pattern,setPattern]=useState(''),[mode,setMode]=useState<'prefix'|'exact'>('prefix'),[note,setNote]=useState(''),[apply,setApply]=useState(true),[preview,setPreview]=useState<Preview|null>(null),[working,setWorking]=useState(false),[error,setError]=useState(''),[version,setVersion]=useState(0);
  useEffect(()=>{let live=true;read({action:'import_ignore_list'}).then(d=>{if(live){setRules(d.rules);setIgnored(d.ignored)}}).catch(e=>{if(live)setError(e.message)});return()=>{live=false}},[version]);
