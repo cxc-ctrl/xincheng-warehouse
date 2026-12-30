@@ -7,7 +7,7 @@ import {appendStockLoss,readStockLosses} from '../../../lib/stock-loss-actions';
 import {appendImportConflict,readImportConflicts} from '../../../lib/import-conflict-actions';
 import {appendAlertPolicy} from '../../../lib/stock-alert-policy';
 import {trustedSync,sessionUser} from '../../../lib/warehouse-auth';
-import {WAREHOUSE_VIEWS,readFastWarehouseView,projectWarehouseView,type WarehouseView} from '../../../lib/warehouse-views';
+import {readReviewQueue,WAREHOUSE_VIEWS,readFastWarehouseView,projectWarehouseView,type WarehouseView} from '../../../lib/warehouse-views';
 import {appendWorkOrderExclusion,readWorkOrderExclusions} from '../../../lib/work-order-exclusions';
 import {appendManualStockCost} from '../../../lib/manual-stock-cost-actions';
 import {settleAutomaticPrintCosts} from '../../../lib/automatic-print-cost';
@@ -55,6 +55,7 @@ const err=(e:unknown)=>{const message=e instanceof Error?e.message:"操作失败
 export async function GET(req:Request){try{const user=await getChatGPTUser();if(!user)return json({error:"请先登录"},401);const scope=user.userId,d=db();
  const params=req?new URL(req.url).searchParams:new URLSearchParams(),view=(params.get('view')||'all') as WarehouseView;if(!WAREHOUSE_VIEWS.includes(view))return json({error:'页面不存在'},400);
  const output=(data:unknown)=>json(params.get('transport')==='compact'?packWarehouse(data):data);
+ if(view==='import'&&params.get('queue')==='1')return output(await readReviewQueue(d,scope,user.displayName));
  const fast=await readFastWarehouseView(d,scope,user.displayName,view,params.get('key')??undefined);if(fast)return output(fast);
  // Only fetch projected sections for analysis. Keep full order groups for
  // freight, print allocation and historical comparisons.
@@ -116,6 +117,29 @@ export async function POST(req:Request):Promise<Response>{try{
  if(b.action==='product_center_sync_costs')return json({ok:true,physicalCosts:await syncPhysicalCosts(d,scope,b,now)});
  if(b.action==='product_center_sync_preview')return json({ok:true,syncPreview:await previewProductSync(d,scope,b)});
  if(b.action==='shop_page')return json({ok:true,shopData:await readShopData(d,scope,b.page)});
+ if(b.action==='review_print_recover'){
+  const pending=async()=> (await d.prepare(`SELECT f.order_key,CASE
+    WHEN f.reason NOT LIKE '建议整单打印：商品配置为数码打印%' THEN '其他打印建议'
+    WHEN o.status NOT IN ('已发货','已完成') THEN '状态不适用'
+    WHEN o.review<>0 THEN '订单另有核对标记'
+    WHEN o.deducted_qty>0 OR EXISTS(SELECT 1 FROM order_stocks t WHERE t.scope=o.scope AND t.order_key=o.key AND t.deducted_qty>0) THEN '已有库存扣减'
+    WHEN EXISTS(SELECT 1 FROM order_conflicts t WHERE t.scope=o.scope AND t.order_key=o.key) THEN '订单冲突'
+    WHEN o.manual_stock_cost_cents IS NOT NULL THEN '已填现货成本'
+    WHEN f.fixed_groups<>'' THEN '人工指定版面'
+    WHEN f.signature<>json_array(coalesce(o.buyer_remark,''),coalesce(o.seller_remark,''),o.spec,o.quantity,json(CASE WHEN o.remarks_available THEN 'true' ELSE 'false' END)) THEN '规格或备注已变'
+    WHEN NOT EXISTS(SELECT 1 FROM print_rule_links l JOIN print_rules r ON r.scope=l.scope AND r.id=l.rule_id WHERE l.scope=o.scope AND l.code=o.code AND r.enabled=1) THEN '无有效打印规则'
+    ELSE '需核对供货或历史记录' END reason
+    FROM digit_fulfillments f JOIN orders o ON o.scope=f.scope AND o.key=f.order_key
+    WHERE f.scope=? AND f.status='pending' AND f.reason LIKE '建议整单打印%' AND o.status IN ('已发货','已完成')`).bind(scope).all<{order_key:string;reason:string}>()).results;
+  const before=await pending();
+  const groups=await recoverPendingPrint(d,scope);
+  if(groups.length)await settleAutomaticPrintCosts(d,scope,groups);
+  const remaining=await pending(),reasons=new Map<string,number>();
+  for(const row of remaining)reasons.set(row.reason,(reasons.get(row.reason)??0)+1);
+  const converted=await d.prepare("SELECT count(*) n FROM digit_fulfillments WHERE scope=? AND status='print' AND order_key IN (SELECT value FROM json_each(?))").bind(scope,JSON.stringify(before.map(r=>r.order_key))).first<{n:number}>();
+  const priced=await d.prepare("SELECT count(*) n FROM print_jobs WHERE scope=? AND cost_cents IS NOT NULL AND needs_review=0 AND (shop,order_id) IN(SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]') FROM json_each(?))").bind(scope,JSON.stringify(groups.map(g=>[g.shop,g.order_id]))).first<{n:number}>();
+  return json({ok:true,summary:'转入打印 '+converted?.n+' 条，本批有成本的订单 '+priced?.n+' 单，仍待核对 '+remaining.length+' 条。'+[...reasons].map(([label,n])=>label+' '+n+' 条').join('，')});
+ }
  if(b.action==='print_auto_cost_refresh'){await recoverPendingPrint(d,scope);await settleAutomaticPrintCosts(d,scope);return json({ok:true});}
  if(await d.prepare("SELECT id FROM receipts WHERE scope=? AND id=?").bind(scope,rid).first()){await refreshAutomaticCosts(d,scope,b);return json({ok:true,repeated:true,...await orderResponse(d,scope,b),...(b.action==="product"?{productRefresh:await readProductRefresh(d,scope,str(b.product?.code))}:b.action==="product_delete"?await deletedProductResult(d,scope,str(b.code)):{})});}
  if(b.action==='import'&&Array.isArray(b.lines)&&b.lines.length<=IMPORT_CHUNK_SIZE)b.lines=markSharedOrderRemarks(b.lines);

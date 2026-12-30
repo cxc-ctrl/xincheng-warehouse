@@ -12,6 +12,15 @@ const status=id=>sql.prepare("SELECT status FROM digit_fulfillments WHERE order_
  const rows=Array.from({length:141},(_,i)=>line('hist'+i,'REG',1));
  for(let i=0;i<rows.length;i+=20)await imported(rows.slice(i,i+20));
  sql.exec("DELETE FROM print_jobs WHERE order_id LIKE 'hist%'; UPDATE digit_fulfillments SET status='pending',reason='建议整单打印：商品配置为数码打印，须人工确认；打印规则 "+rule+"' WHERE order_key LIKE '%hist%'; UPDATE orders SET review=1 WHERE order_id='hist0'; UPDATE digit_fulfillments SET reason='建议整单打印：库存不足，须人工确认' WHERE order_key LIKE '%\"hist1\"%'; UPDATE orders SET manual_stock_cost_cents=123 WHERE order_id='hist2'; UPDATE print_jobs SET cost_cents=NULL WHERE order_id='new'");
+ const {readReviewQueue}=load(root+'/lib/warehouse-views.ts');
+ const before=await readReviewQueue(db,'isolated','user');
+ assert.equal(before.digitFulfillments.filter(f=>f.status==='pending').length,141);
+ const result=await send({action:'review_print_recover'});
+ assert.match(result.summary,/转入打印 138 条.*仍待核对 3 条/);
+ const after=await readReviewQueue(db,'isolated','user');
+ assert.equal(after.digitFulfillments.filter(f=>f.status==='pending').length,3);
+ assert.equal(after.omitted.print+after.digitFulfillments.filter(f=>f.status==='print').length,142);
+ assert.match((await send({action:'review_print_recover'})).summary,/转入打印 0 条/);
  await imported([line('trigger','REG',1)]);
  for(let i=0;i<141;i++){assert.equal(status('hist'+i),i<3?'pending':'print');if(i>=3)assert.equal(job('hist'+i).cost_cents,150);}
  assert.equal(job('new').cost_cents,371);
