@@ -14,7 +14,7 @@ import {settleAutomaticPrintCosts} from '../../../lib/automatic-print-cost';
 import {importReadContext} from '../../../lib/import-read-context';
 import {IMPORT_CHUNK_SIZE,IMPORT_TRANSACTION_SIZE,markSharedOrderRemarks} from '../../../lib/import-limits';
 import {previewDigitRuleImport,appendDigitRuleImport} from '../../../lib/digit-rule-import';
-import {appendAutoPrintAccounting} from '../../../lib/print-accounting';
+import {appendAutoPrintAccounting,recoverPendingPrint} from '../../../lib/print-accounting';
 import {ASSOCIATION_ACTIONS,readAssociationRefresh} from '../../../lib/association-refresh';
 import {appendShopAction,readShopData,appendShopSnapshots,shopActionResponse} from '../../../lib/shop-actions';
 import {readDigitRuleExport} from '../../../lib/digit-rule-export';
@@ -92,7 +92,10 @@ async function orderResponse(d:D1Database,scope:string,b:Record<string,any>){
 }
 async function refreshAutomaticCosts(d:D1Database,scope:string,b:Record<string,any>){
  if(b.action==='confirm_print_line'){await settleAutomaticPrintCosts(d,scope,[{shop:b.shop,order_id:b.order_id}]);return;}
- if(b.action==='import'){await settleAutomaticPrintCosts(d,scope,b.lines);return;}
+ if(b.action==='import'){
+  const recovered=b.final?await recoverPendingPrint(d,scope):[];
+  await settleAutomaticPrintCosts(d,scope,[...b.lines,...recovered]);return;
+ }
  if(['digit_recheck','product_center_sync','print_rule_save','print_rule_match','print_catalog','print_size_rule','print_paper_settings','print_transfer','digit_print','order_review','shop_release','product','import_conflict_resolve'].includes(b.action))await settleAutomaticPrintCosts(d,scope);
 }
 export async function POST(req:Request):Promise<Response>{try{
@@ -113,7 +116,7 @@ export async function POST(req:Request):Promise<Response>{try{
  if(b.action==='product_center_sync_costs')return json({ok:true,physicalCosts:await syncPhysicalCosts(d,scope,b,now)});
  if(b.action==='product_center_sync_preview')return json({ok:true,syncPreview:await previewProductSync(d,scope,b)});
  if(b.action==='shop_page')return json({ok:true,shopData:await readShopData(d,scope,b.page)});
- if(b.action==='print_auto_cost_refresh'){await settleAutomaticPrintCosts(d,scope);return json({ok:true});}
+ if(b.action==='print_auto_cost_refresh'){await recoverPendingPrint(d,scope);await settleAutomaticPrintCosts(d,scope);return json({ok:true});}
  if(await d.prepare("SELECT id FROM receipts WHERE scope=? AND id=?").bind(scope,rid).first()){await refreshAutomaticCosts(d,scope,b);return json({ok:true,repeated:true,...await orderResponse(d,scope,b),...(b.action==="product"?{productRefresh:await readProductRefresh(d,scope,str(b.product?.code))}:b.action==="product_delete"?await deletedProductResult(d,scope,str(b.code)):{})});}
  if(b.action==='import'&&Array.isArray(b.lines)&&b.lines.length<=IMPORT_CHUNK_SIZE)b.lines=markSharedOrderRemarks(b.lines);
  // Transport batching only: retain the original 40-row stock transaction boundary.

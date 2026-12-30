@@ -223,9 +223,10 @@ export async function appendOrderReview(b:Record<string,any>,d:D1Database,scope:
   if(b.mode==='accept'){
    const accepted=JSON.parse(c.payload) as OrderLine;
    await appendOrderImport(accepted,d,scope,now,rid,'人工核对',ss,guard,v,true);
-   await appendAutoPrintAccounting(d,scope,[accepted],now,rid,ss,guard);
   }
   ss.push(d.prepare(`DELETE FROM order_conflicts WHERE scope=? AND order_key=? AND ${guard}`).bind(scope,key,scope,rid));
+  // The print eligibility check must see the resolution in this transaction.
+  await appendAutoPrintAccounting(d,scope,[b.mode==='accept'?JSON.parse(c.payload):o],now,rid,ss,guard,true);
   audit((b.mode==='accept'?'采用本次订单数据':'保留原订单数据')+'；原数据 '+orderFingerprint(o)+'；待核对数据 '+c.payload);return;
  }
  if(b.mode==='source_shipment'){
