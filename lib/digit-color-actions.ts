@@ -5,6 +5,24 @@ import {DIGIT_CATALOG,RED_COLOR,allowsNegativeDigitStock,digitSheet,digitSignatu
 import {readDigitConditions,guardDigitConditions,type DigitCondition} from './warehouse-digit-conditions';
 import {isValid,type OrderLine,type PhysicalStock,type StockRule} from './model';
 import {eligibleRecipeStockCount} from './recipe-stock-count';
+// Reports need stock consumption and print membership, not the colour picker
+// or the historical review flags. Preserve the same route quantities and order.
+export async function readAnalysisDigits(d:D1Database,scope:string){
+ const [choices,rules,manual]=await d.batch([
+  d.prepare('SELECT order_key,status,color FROM digit_fulfillments WHERE scope=?').bind(scope),
+  d.prepare(`SELECT r.order_key,r.stock_code,
+   1.0*r.per_unit*COALESCE(r.allocated_qty,o.quantity)/o.quantity AS per_unit,
+   r.per_unit*COALESCE(r.allocated_qty,o.quantity) AS quantity
+   FROM digit_fulfillment_rules r JOIN orders o ON o.scope=r.scope AND o.key=r.order_key
+   JOIN digit_fulfillments f ON f.scope=r.scope AND f.order_key=r.order_key
+   WHERE r.scope=? AND f.status IN ('auto','manual')`).bind(scope),
+  d.prepare('SELECT order_key,stock_code,1.0*quantity/allocated_qty AS per_unit,quantity FROM manual_outbound_parts WHERE scope=?').bind(scope)
+ ]);
+ type Route={order_key:string;stock_code:string;per_unit:number;quantity:number};
+ return {digitConditions:await readDigitConditions(d,scope),
+  digitFulfillments:choices.results as Pick<DigitFulfillment,'order_key'|'status'|'color'>[],
+  digitOrderRules:[...rules.results,...manual.results] as Route[]};
+}
 export async function readDigitColors(d:D1Database,scope:string){
  const result=await d.batch([d.prepare('SELECT base_code,color,stock_code,size,start,end,available_end FROM digit_stock_variants WHERE scope=?').bind(scope),d.prepare('SELECT order_key,status,color,reason,signature,updated_at,fixed_groups FROM digit_fulfillments WHERE scope=?').bind(scope),d.prepare("SELECT r.order_key,r.stock_code,1.0*r.per_unit*COALESCE(r.allocated_qty,o.quantity)/o.quantity AS per_unit,r.per_unit*COALESCE(r.allocated_qty,o.quantity) AS quantity,COALESCE(r.allocated_qty,o.quantity) AS allocated_qty,v.color FROM digit_fulfillment_rules r JOIN orders o ON o.scope=r.scope AND o.key=r.order_key JOIN digit_fulfillments f ON f.scope=r.scope AND f.order_key=r.order_key LEFT JOIN digit_stock_variants v ON v.scope=r.scope AND v.stock_code=r.stock_code AND (v.base_code IN (SELECT stock_code FROM stock_rules WHERE scope=r.scope AND sales_code=r.sales_code) OR v.base_code IN (SELECT value FROM json_each(CASE WHEN f.fixed_groups='' THEN '[]' ELSE f.fixed_groups END))) WHERE r.scope=? AND f.status IN ('auto','manual')").bind(scope)]);
  type Route={order_key:string;stock_code:string;per_unit:number;quantity:number;allocated_qty:number;color:string};
@@ -93,7 +111,7 @@ export async function appendDigitImport(d:D1Database,ss:D1PreparedStatement[],sc
  const allowNegativeStock=isValid(o.status);
  const plan=fulfillmentPlan({...o,title:product?.name||o.title},state.rules,state.variants,state.stocks,undefined,state.conditions,state.remarkRules,allowNegativeStock);
  await guardDigitConditions(d,ss,scope,rid,guard);await guardRemarkRules(d,ss,scope,rid,guard);
- if(plan?.status==='print'||plan?.status==='pending'&&plan.reason.startsWith('建议整单打印')){
+ if(plan?.status==='pending'&&plan.reason.startsWith('建议整单打印')){
   const sizes=new Set(state.variants.filter(v=>state.rules.some(r=>r.sales_code===o.code&&r.stock_code===v.base_code)).map(v=>v.size));
   const rules=new Set(state.conditions.filter(c=>c.enabled&&sizes.has(c.size)&&plan.allocations.some(a=>a.color===c.color)).map(c=>c.print_rule_id).filter(Boolean));
   if(rules.size===1)ss.push(d.prepare(`INSERT INTO print_rule_matches(scope,shop,order_id,code,rule_id,updated_at) SELECT ?,?,?,?,?,? WHERE ${guard} ON CONFLICT(scope,shop,order_id,code) DO NOTHING`).bind(scope,o.shop,o.order_id,o.code,[...rules][0],now,scope,rid));
@@ -181,11 +199,6 @@ export async function appendDigitAction(b:Record<string,any>,d:D1Database,scope:
  if(plan.status==='pending'){
   if(!automatic)throw new Error(plan.reason);
   saveChoice(d,ss,scope,o,now,rid,guard,'pending',plan.color,plan.reason,[]);return true;
- }
- if(plan.status==='print'){
-  if(old.some(r=>r.deducted_qty>0))throw Error('已有出库记录，请人工核对，不自动转打印');
-  ss.push(d.prepare(`SELECT CASE WHEN ${guard} AND (NOT EXISTS(SELECT 1 FROM digit_fulfillments WHERE scope=? AND order_key=? AND updated_at=?) OR EXISTS(SELECT 1 FROM order_stocks WHERE scope=? AND order_key=? AND deducted_qty>0) OR EXISTS(SELECT 1 FROM order_returns WHERE scope=? AND order_key=?)) THEN json('订单履约记录已变化') ELSE 1 END`).bind(scope,rid,scope,o.key,f.updated_at,scope,o.key,scope,o.key));
-  saveChoice(d,ss,scope,o,now,rid,guard,'print',plan.color,plan.reason,[]);return true;
  }
  const items=plan.items;
  if(fixed){

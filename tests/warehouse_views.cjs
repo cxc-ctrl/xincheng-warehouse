@@ -22,8 +22,15 @@ function baseline(d,now){const smap=new Map(d.physical.map(s=>[s.code,s])),ps=d.
  for(const o of lean.orders){const old=full.orders.find(x=>x.key===o.key);assert.equal(o.fulfillment_mode,old.fulfillment_mode||'stock');assert.deepEqual(o.stock_items,old.stock_items);}
  assert(!lean.printJobs&&!lean.freightBills&&!lean.shopAssignments);assert.equal(lean.products.length,full.products.length);
  const one=await get('order',full.orders.find(o=>o.order_id==='review').key);assert(one.orderRefresh.orders.every(o=>o.order_id==='review'));assert(one.digitVariants.length>0);
+ const detail=await get('reviewDetail',one.orderRefresh.orders[0].key);
+ assert.deepEqual(detail.orderRefresh.orders,one.orderRefresh.orders);
+ assert(!detail.products&&!detail.printRules&&!detail.orderRefresh.movements.length);
+ console.log('Review payload bytes',Buffer.byteLength(JSON.stringify(one)),Buffer.byteLength(JSON.stringify(detail)));
  for(const view of ['paper','purchasing','digitRules','history','shops','import','printing','analysis','freightCheck','inventoryExport'])await get(view);
  assert.equal(JSON.stringify(await data()),snapshot,'read-only page loading cannot change cost snapshots, stock, orders or events');
+ const report=await get('analysis');
+ assert.deepEqual(report.orders,(await data()).orders,'Analysis preserves mixed stock routes and print costs');
+ for(const key of ['orderStocks','movements','batches','digitFulfillments'])assert(!(key in report));
  const printJob=full.printJobs.find(j=>j.order_id==='print');
  await send({action:'print_cost',only_total:true,shop:'isolated',order_id:'print',basis:printBasis(lines),updated_at:printJob.updated_at,total_cost:0,confirm_zero_cost:true});
  const resolved=(await get('dashboard')).dashboard;
@@ -38,7 +45,7 @@ function baseline(d,now){const smap=new Map(d.physical.map(s=>[s.code,s])),ps=d.
  const missingWaybill={...line('no-waybill','DIRECT',1,'已发货',at+2000),cost:2};
  await imported([missingWaybill]);
  const pendingWaybill=(await get('dashboard')).dashboard;
- assert.equal(pendingWaybill.reviews,stale.reviews+1);
+ assert.equal(pendingWaybill.reviews,stale.reviews);
  assert.equal(pendingWaybill.costReviews,stale.costReviews);
  await imported([{...missingWaybill,tracking_numbers:['SF10000000004']}]);
  assert.equal((await get('dashboard')).dashboard.reviews,stale.reviews,'a reimport with the actual waybill clears the review');

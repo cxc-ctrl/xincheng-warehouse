@@ -52,8 +52,15 @@ const waybills=costs([
  knownWaybill,{...knownWaybill,key:'fourth',tracking_numbers:base.tracking_numbers},
  {...missing,order_id:'PRE-SHIPMENT',key:'not-shipped',status:'未发货',shipped_at:null,shipped_qty:0},
 ]);
-assert.equal(waybills.counts.missingWaybill,2);
-assert.equal(waybills.counts.pending,2);
+assert.equal(waybills.counts.missingWaybill,undefined);
+assert.equal(waybills.counts.pending,0);
 assert.equal(waybills.counts.costReview,0);
-assert.deepEqual(filterReviewOrders(waybills.rows,['missingWaybill'],'').map(o=>o.key),['first','another-shop']);
+assert.deepEqual(filterReviewOrders(waybills.rows,['pending'],'').map(o=>o.key),[]);
 console.log('PASS per-field before/after, actionable checks, combined shipment/cost, refund-safe wording, malformed payloads, exclusive classification and filter counts');
+
+const {isConfirmedPrint}=load(root+'/lib/order-review-filters.ts');
+assert.equal(isConfirmedPrint({status:'print',reason:'产品中心数码打印自动归入核算，无需仓库安排生产'}),true);
+for(const reason of ['数字贴自动转打印：蓝色',''])assert.equal(isConfirmedPrint({status:'print',reason}),false);
+assert.equal(isConfirmedPrint({status:'pending',reason:'建议整单打印：库存不足'}),false);
+assert.equal(isConfirmedPrint({status:'print',reason:'人工确认打印：蓝色'}),true);
+assert.equal(isConfirmedPrint({status:'print',reason:'整张订单所有商品统一打印；实际成本在数码打印录入'}),true);

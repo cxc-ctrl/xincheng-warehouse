@@ -1,7 +1,6 @@
 import {manualStockCost} from './manual-stock-cost';
 import {readHistoricalCountedKeys} from './historical-counted-orders';
 import {isUnmatchedOrder,missingOrderSku,pendingPrintCostLines,pendingStockCostLines} from './order-review-filters';
-import {missingShipmentWaybillLines} from './freight-missing';
 import {enrichPrinting,type PrintAccountingJob} from './printing-actions';
 import {uncountedInventory} from './uncounted-inventory';
 import {readAlertPolicy} from './stock-alert-policy';
@@ -21,7 +20,7 @@ import type {Purchase} from './purchasing';
 import {withRecipeStockCountReuse} from './recipe-stock-count';
 import {warehouseCatalog,inventoryLedger,recipeStock,stockReadiness,summarize,type Product,type PhysicalStock,type StockRule,type OrderLine} from './model';
 
-export const WAREHOUSE_VIEWS=['receiving','ignoreRules','dashboard','stockAlerts','products','paper','purchasing','digitRules','history','shops','printing','import','analysis','freightCheck','all','order','inventoryExport'] as const;
+export const WAREHOUSE_VIEWS=['receiving','ignoreRules','dashboard','stockAlerts','products','paper','purchasing','digitRules','history','shops','printing','import','analysis','freightCheck','all','order','reviewDetail','inventoryExport'] as const;
 export type WarehouseView=typeof WAREHOUSE_VIEWS[number];
 export type DashboardSummary={stockAlerts:StockAlertSnapshot;skuCount:number;categories:number;counted:number;link:number;count:number;uncounted:number;excludedUncounted?:number;qty:number;orderCount:number;alerts:number;reviews:number;stagedConflicts:number;costReviews:number;unmatched:number;orderAttention:number;top:{code:string;name:string;qty:number}[];movements:{id:string;code:string;name:string;type:string;delta:number;unit:string;note:string;at:number}[];asOf:number};
 type SummaryOrder=OrderLine&{digit_status?:string;has_waybill?:number};
@@ -68,7 +67,7 @@ export function dashboardSummary(c:{products:Product[];physical:PhysicalStock[];
   ...pendingPrintCostLines(s.orders).values(),
   ...pendingStockCostLines(s.orders,pmap,new Set(s.orders.filter(o=>o.digit_status==='pending').map(o=>o.key))),
  ]);
- const reviewKeys=new Set([...reviewOrders.map(o=>o.key),...costReviews,...missingShipmentWaybillLines(s.orders),...s.orders.filter(missingOrderSku).map(o=>o.key)]);
+ const reviewKeys=new Set([...reviewOrders.map(o=>o.key),...costReviews,...s.orders.filter(missingOrderSku).map(o=>o.key)]);
  const stagedConflicts=s.importConflicts??[];
  const unmatchedOrders=s.orders.filter(o=>isUnmatchedOrder(o,pmap)),unmatched=unmatchedOrders.length;
  const orderAttention=new Set([...reviewKeys,...stagedConflicts.map(group=>group.order_key),...unmatchedOrders.map(o=>o.key)]).size;
@@ -83,6 +82,12 @@ export async function readFastWarehouseView(d:D1Database,scope:string,user:strin
   const common={user,shopPending:shops.shopPending,shopHeldTotal:shops.shopHeldTotal};
   if(view==='dashboard')return {...common,dashboard:dashboardSummary(c,s,await movements(d,scope,5),Date.now(),purchases,context)};
   return {...common,...c,...await readCostSettings(d,scope),stockAlerts:buildStockAlerts(c.products,c.physical,c.rules,s.orders,purchases,Date.now(),context)};
+ }
+ if(view==='reviewDetail'){
+  if(!key||key.length>1000)throw new Error('订单标识无效');
+  const orderRefresh=await readOrderRefresh(d,scope,{key},true);
+  const settings=await d.prepare('SELECT import_test_mode FROM warehouse_settings WHERE scope=?').bind(scope).first<{import_test_mode:number}>();
+  return {user,orderRefresh,importTestMode:settings?.import_test_mode===1};
  }
  if(view==='ignoreRules')return {user};
  if(view==='shops')return {user,...await readShopData(d,scope,0,false)};

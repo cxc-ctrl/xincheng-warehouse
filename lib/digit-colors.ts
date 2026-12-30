@@ -50,6 +50,7 @@ function oneRemarkBase(raw:string,o:OrderLine,available:string[]):Decision|undef
  text=text.replace(/(?:别|不要)(?:发|弄|搞)错(?:了)?/g,'');
  text=text.replace(/不要((?:玫红|咖啡|红|黄|绿|蓝|黑|白|紫|橙)(?:底(?:白|黑|黄|红)字|底|色))(?:的)?(?:换成|改成|换|改为)((?:玫红|咖啡|红|黄|绿|蓝|黑|白|紫|橙)(?:底(?:白|黑|黄|红)字|底|色))/g,'$2');
  text=text.replace(/(?:不要|不能|不用|不发|别发)(?:用|走|发)?(?:圆通|中通|顺丰|申通|韵达|极兔)(?:快递|物流)?/g,'');
+ text=text.replace(/(?:不要|不能|别)(?:放|送|投递)(?:到|在|进)?(?:菜鸟)?驿站/g,'');
  if(/不要|不能|取消|除外|不是|非红|不发|别发/.test(text))return pending('备注有颜色排除或改动要求，请核对');
  text=text.replace(/字体(?:是|为)?(白|黑|黄|红)(?:色)?[，,、。]*底色(?:是|为)?(玫红|咖啡|红|黄|绿|蓝|黑|白|紫|橙)(?:色)?/g,(_,fg,b)=>b+'底'+fg+'字');
  text=text.replace(/(玫红|咖啡|红|黄|绿|蓝|黑|白|紫|橙)(?:色)?底[，,、。]*(白|黑|黄|红)(?:色)?字/g,'$1底$2字').replace(/(玫红|咖啡|红|黄|绿|蓝|黑|白|紫|橙)(?:色)?底(白|黑|黄|红)色/g,'$1底$2字');
@@ -88,6 +89,15 @@ function oneRemark(raw:string,o:OrderLine,available:string[],source:'buyer'|'sel
  raw=withoutInvoiceAnnotations(raw).replace(/(\d+\s*[-—–～~至到]\s*\d+)[ \t]+(?=(?:\d+|[一二三四五六七八九十百两]+)\s*(?:份|套|组|张|件))/g,'$1：');
  if(/^[A-Z]+[-—–－]\d+(?:[-—–－]\d+)+$/i.test(normalize(raw)))return source==='seller'?undefined:pending('备注疑似内部编码，无法识别发货颜色或分配，请人工核对');
  if(/待确认|等确认|等通知|待定|尚未确定|还没确定/.test(normalize(raw)))return pending('发货要求尚未确定，请人工核对');
+ // A reversed, explicit foreground/background pair is a single request.
+ const pair=raw.normalize('NFKC').replace(/\s/g,'').match(/^(玫红|咖啡|红|黄|绿|蓝|黑|白|紫|橙)色(?:字)?(玫红|咖啡|红|黄|绿|蓝|黑|白|紫|橙)底[。!]?$/);
+ if(pair&&pair[1]!==pair[2]){
+  const exact=normalizedNames.get(normalize(pair[2]+'底'+pair[1]+'字'));
+  const candidates=available.filter(c=>bg(c)===pair[2]);
+  const color=exact&&available.includes(exact)?exact:source==='buyer'&&candidates.length===1?candidates[0]:null;
+  if(color)return finish([{color,quantity:o.quantity}],o.quantity,exact===color?'识别字色和底色':'按底色对应的默认现货发货');
+  return pending('备注颜色未配置对应库存：'+pair[2]+'底'+pair[1]+'字');
+ }
  const applied=applyRemarkRules(raw,o,source,rules);if(applied.issue)return pending(applied.issue);
  const result=oneRemarkBase(applied.text,o,available);return result&&applied.matches.length?{...result,reason:result.reason+'；命中规则：'+applied.matches.map(r=>r.name).join('、')}:result;
 }
@@ -143,6 +153,6 @@ export function fulfillmentPlan(o:OrderLine,rules:StockRule[],variants:DigitVari
   return {...decision,items,status:'auto' as const};
  }catch(e){const reason=e instanceof Error?e.message:'颜色版面无法匹配';
   const autoPrint=reason==='该颜色缺少对应数字版面，请选择实际可发的颜色'||reason==='对应颜色库存已移除，请先建立对应库存'||reason.includes('超出仓库配置的备货范围')||reason==='销售数字范围超出该颜色备货范围，请核对实际发货';
-  return {...decision,reason:autoPrint?'数字贴自动转打印：'+reason:reason,items:[] as DigitItem[],status:autoPrint?'print' as const:'pending' as const};}
+  return {...decision,reason:autoPrint&&!reason.startsWith('建议整单打印')?'建议整单打印：'+reason:reason,items:[] as DigitItem[],status:'pending' as const};}
 
 }

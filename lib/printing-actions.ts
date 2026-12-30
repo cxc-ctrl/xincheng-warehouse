@@ -150,6 +150,31 @@ async function saveCostTotal(b:Record<string,any>,d:D1Database,scope:string,now:
  audit(d,scope,shop,id,'打印成本',JSON.stringify({previous_cost_cents:job?.cost_cents??null,cost_cents:cost,quantity,unit,actual_weight_g:job?.actual_weight_g??null,status:'done',note,source:'订单核对'}),now,rid,ss,guard);
 }
 export async function appendPrintingAction(b:Record<string,any>,d:D1Database,scope:string,now:number,rid:string,ss:D1PreparedStatement[],guard:string){
+ if(b.action==='confirm_print_line'){
+  const key=text(b.key,'订单明细');
+  const o=await d.prepare('SELECT * FROM orders WHERE scope=? AND key=?').bind(scope,key).first<Row>();
+  if(!o||o.shop!==b.shop||o.order_id!==b.order_id||printBasis([o])!==b.basis)throw Error('订单已变化，请刷新后再确认');
+  const args=[scope,o.shop,o.order_id];
+  const job=await d.prepare('SELECT * FROM print_jobs WHERE scope=? AND shop=? AND order_id=?').bind(...args).first<PrintJob>();
+  if(job&&(job.accounting_mode!=='sku'||job.cost_cents!=null&&job.cost_source!=='rule'||job.needs_review))throw Error('请先核对已有打印任务和费用');
+  const f=await d.prepare('SELECT status,reason,updated_at FROM digit_fulfillments WHERE scope=? AND order_key=?').bind(scope,key).first<{status:string;reason:string;updated_at:number}>();
+  if(!f||f.status!=='pending'||!f.reason.startsWith('建议整单打印')||f.updated_at!==b.choice_at)throw Error('打印建议已变化，请刷新后核对');
+  ss.push(d.prepare(`SELECT CASE WHEN ${guard} AND (NOT EXISTS(SELECT 1 FROM orders o JOIN digit_fulfillments f ON f.scope=o.scope AND f.order_key=o.key
+   WHERE o.scope=? AND o.key=? AND o.updated_at=? AND f.updated_at=? AND f.status='pending' AND f.reason=? AND o.deducted_qty=0
+   AND o.manual_stock_cost_cents IS NULL AND o.status IN ('待发货','已付款','已发货','已完成') AND o.review=0 AND o.shipped_qty<=o.quantity
+   AND NOT EXISTS(SELECT 1 FROM order_stocks t WHERE t.scope=o.scope AND t.order_key=o.key AND t.deducted_qty>0)
+   AND NOT EXISTS(SELECT 1 FROM order_returns t WHERE t.scope=o.scope AND t.order_key=o.key)
+   AND NOT EXISTS(SELECT 1 FROM manual_outbound_links t WHERE t.scope=o.scope AND t.order_key=o.key)
+   AND NOT EXISTS(SELECT 1 FROM order_conflicts t WHERE t.scope=o.scope AND t.order_key=o.key))
+   OR COALESCE((SELECT updated_at FROM print_jobs WHERE scope=? AND shop=? AND order_id=?),-1)<>?) THEN json('订单或出库已变化，请刷新核对') ELSE 1 END`).bind(scope,rid,scope,key,o.updated_at,f.updated_at,f.reason,...args,job?.updated_at??-1));
+  const members=JSON.stringify([...new Set<string>([...JSON.parse(job?.member_keys||'[]'),key])].sort());
+  ss.push(d.prepare(`UPDATE digit_fulfillments SET status='print',reason=?,updated_at=? WHERE scope=? AND order_key=? AND ${guard}`).bind('人工确认打印：'+f.reason.replace(/^建议整单打印：/,''),now,scope,key,scope,rid));
+  ss.push(d.prepare(`INSERT INTO print_jobs(scope,shop,order_id,note,basis,created_at,updated_at,accounting_mode,member_keys)
+   SELECT ?,?,?,'仓库按商品确认打印','',?,?,'sku',? WHERE ${guard}
+   ON CONFLICT(scope,shop,order_id) DO UPDATE SET member_keys=excluded.member_keys,updated_at=excluded.updated_at,needs_review=CASE WHEN cost_cents IS NULL THEN 0 ELSE 1 END`).bind(...args,now,now,members,scope,rid));
+  ss.push(d.prepare(`INSERT INTO print_events(scope,id,shop,order_id,action,note,at) SELECT ?,?,?,?,'确认本商品打印',?,? WHERE ${guard}`).bind(scope,crypto.randomUUID(),o.shop,o.order_id,key,now,scope,rid));
+  return true;
+ }
  if(await appendNamedPrintAction(b,d,scope,now,rid,ss,guard))return true;
  if(b.action==='print_transfer'||b.action==='digit_print'){await transfer(b,d,scope,now,rid,ss,guard);return true;}
  if(b.action==='print_cost'){if(b.only_total===true)await saveCostTotal(b,d,scope,now,rid,ss,guard);else await saveCost(b,d,scope,now,rid,ss,guard);return true;}

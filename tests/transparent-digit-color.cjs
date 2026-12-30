@@ -1,7 +1,7 @@
 const {assert,load,root}=require('./isolated-harness.cjs');
 const {transparentDigitColor}=load(root+'/lib/transparent-digit-color.ts');
 const order=(buyer_remark='',seller_remark='')=>({buyer_remark,seller_remark,spec:'透明数字贴直径3厘米1–30各1个',title:'透明数字贴'});
-for(const note of ['', '黑圈黑字','黑色','黑字','透明黑色','透明底黑字','发黑色，谢谢','要黑圈 黑字','不改颜色','红字发票','运单号: 红色','顺丰，红色胶带','不要红色，发黑色']){
+for(const note of ['','要白色字体','白字白圈','蓝色，白色','黑字黑圈', '黑圈黑字','黑色','黑字','透明黑色','透明底黑字','发黑色，谢谢','要黑圈 黑字','不改颜色','红字发票','运单号: 红色','顺丰，红色胶带','不要红色，发黑色']){
  assert.equal(transparentDigitColor(order(note)).status,'stock',note);
 }
 for(const [buyer,seller,color] of [

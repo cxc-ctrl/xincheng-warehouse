@@ -119,11 +119,11 @@ export async function appendSupplyImport(d:DB,ss:D1PreparedStatement[],scope:str
    const consumed=(old?.deducted_qty??0)>0||!!await d.prepare('SELECT 1 FROM order_stocks WHERE scope=? AND order_key=? AND deducted_qty>0').bind(scope,o.key).first();
    const historical=consumed||(old?.shipped_qty??0)>0||previous?.status==='manual'||!!previous?.fixed_groups;
    const historicalReason='已扣记录待复核：透明数字贴颜色要求需核对；原扣减保留';
-   const hold=historical||color.status==='pending';
+   const proposed=color.status==='print'?'建议整单打印：'+color.reason.replace(/^数字贴自动转打印：/,''):color.reason;
    ss.push(d.prepare(`SELECT CASE WHEN ${guard} AND (NOT EXISTS(SELECT 1 FROM product_supply_profiles WHERE scope=? AND code=? AND updated_at=?) OR COALESCE((SELECT updated_at FROM digit_fulfillments WHERE scope=? AND order_key=?),0)<>?) THEN json('透明数字贴供货资料已变化，请刷新后重新导入') ELSE 1 END`).bind(scope,rid,scope,o.code,profile.updated_at,scope,o.key,previous?.updated_at??0));
    if(!historical)ss.push(d.prepare(`SELECT CASE WHEN ${guard} AND EXISTS(SELECT 1 FROM order_stocks WHERE scope=? AND order_key=? AND deducted_qty>0) THEN json('透明数字贴已有库存扣减，请刷新核对') ELSE 1 END`).bind(scope,rid,scope,o.key));
-   saveChoice(d,ss,scope,o,now,rid,guard,hold?'pending':'print',color.color,historical?historicalReason:color.reason,[],undefined,historical);
-   return {handled:true,cost:historical?old?.unit_cost_snapshot??null:null,holdStock:true,review:hold&&!historical};
+   saveChoice(d,ss,scope,o,now,rid,guard,'pending',color.color,historical?historicalReason:proposed,[],undefined,historical);
+   return {handled:true,cost:historical?old?.unit_cost_snapshot??null:null,holdStock:true,review:!historical&&color.status==='pending'};
   }
  }
  if(transparent?.outside&&!isPrintOnly(v)){
@@ -133,7 +133,7 @@ export async function appendSupplyImport(d:DB,ss:D1PreparedStatement[],scope:str
   if(consumed)return {handled:true,cost:old?.unit_cost_snapshot??null};
   await guardDigitConditions(d,ss,scope,rid,guard);
   const reason=transparent.condition.out_of_range==='建议整单打印'?'建议整单打印：透明数字贴超出仓库备货范围，须人工确认':'透明数字贴超出仓库备货范围，请人工核对';
-  saveChoice(d,ss,scope,o,now,rid,guard,'print','透明','数字贴自动转打印：超出仓库备货范围',[]);
+  saveChoice(d,ss,scope,o,now,rid,guard,'pending','透明',reason,[]);
   return {handled:true,cost:null};
  }
  if(['现货','现货优先（按条件）'].includes(v.supply_mode)&&cfg.digit_rules_owner==='warehouse'){

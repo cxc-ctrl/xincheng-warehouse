@@ -12,7 +12,7 @@ const {assert,sql,send,product,imported,data,line,qty}=require('./isolated-harne
  assert.equal(qty('IN-BOARD'),1999);
  assert.equal(qty('OUT-BOARD'),2000);
  let d=await data(),f=d.digitFulfillments.find(f=>f.order_key.includes('OUT'));
- assert.equal(f.status,'print');assert(d.printJobs.some(j=>JSON.parse(j.member_keys||'[]').includes(f.order_key)));
+ assert.equal(f.status,'pending');assert(!d.printJobs.some(j=>JSON.parse(j.member_keys||'[]').includes(f.order_key)));
  assert.equal(d.products.find(p=>p.code==='OUT').supply_mode,'打印定制');
  assert.equal(d.products.find(p=>p.code==='IN').supply_mode,'现货');
  await send({action:'print_rule_save',rule:{id:'transparent-test',name:'透明10cm打印',material:'测试纸',per_sheet:12,print_cost:1.5,updated_at:0},assignments:[{code:'IN',rule_id:'transparent-test',updated_at:0,expected_rule_id:''}],previous_links:[]});
@@ -26,9 +26,12 @@ const {assert,sql,send,product,imported,data,line,qty}=require('./isolated-harne
  assert.equal(qty('IN-BOARD'),1998,'only the black order deducts stock');
  for(const o of [buyer,seller]){
   const choice=d.digitFulfillments.find(x=>x.order_key===o.key),job=d.printJobs.find(x=>x.order_id===o.order_id);
-  assert.equal(choice.status,'print');
-  assert.match(choice.reason,/数字贴自动转打印/);
-  assert.equal(job.cost_cents,1350);
+  assert.equal(choice.status,'pending');
+  assert.match(choice.reason,/建议整单打印/);
+  assert.equal(job,undefined);
+  const h=require('./isolated-harness.cjs');
+  await send({action:'confirm_print_line',key:o.key,shop:o.shop,order_id:o.order_id,basis:h.load(h.root+'/lib/printing.ts').printBasis([o]),choice_at:choice.updated_at});
+  assert.equal((await data()).printJobs.find(j=>j.order_id===o.order_id).cost_cents,1800);
  }
  await imported([{...black,buyer_remark:'改成红字',source_updated_at:at+500}]);
  d=await data();
@@ -46,7 +49,7 @@ const {assert,sql,send,product,imported,data,line,qty}=require('./isolated-harne
  const other=line('MIX-EXPLICIT','OTHER',1,'已发货',at);
  await imported([mixedExplicit,other]);
  d=await data();
- assert.deepEqual(JSON.parse(d.printJobs.find(x=>x.order_id==='MIX-EXPLICIT').member_keys),[mixedExplicit.key]);
+ assert(!d.printJobs.some(x=>x.order_id==='MIX-EXPLICIT'));
  assert.equal(qty('IN-BOARD'),1998);
  console.log('PASS transparent limits: inside deducts, outside held for printing, quantity untouched outside');
 })().catch(e=>{console.error(e);process.exitCode=1});

@@ -87,6 +87,7 @@ export function transparentDigitColor(order:Line,mixedOrder=false):{status:'stoc
  const backgroundUnclear=(buyer.unscopedBackground||seller.unscopedBackground)&&!buyer.scopedColor&&!seller.scopedColor;
  const needsColorCheck=buyer.uncertain||seller.uncertain||disagree||backgroundUnclear;
  const nonBlack=[...new Set([...buyerCustom,...sellerCustom])];
+ if(nonBlack.includes('白'))return {status:'stock',color:'',reason:''};
  if(nonBlack.length){
   let color=[...new Set([...buyer.instructions,...seller.instructions])].join('；');
   if(needsColorCheck){

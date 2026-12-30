@@ -9,7 +9,11 @@ export async function settleAutomaticPrintCosts(d:D1Database,scope:string,groups
  const selected=groups?JSON.stringify(groups.map(g=>[g.shop,g.order_id])):null;
  const where=selected?' AND (j.shop,j.order_id) IN(SELECT json_extract(value,\'$[0]\'),json_extract(value,\'$[1]\') FROM json_each(?))':'';
  const args=selected?[scope,selected]:[scope];
- const jobs=(await d.prepare(`SELECT j.* FROM print_jobs j WHERE j.scope=? AND (j.cost_cents IS NULL OR j.cost_source='rule')${where}`).bind(...args).all<PrintJob>()).results;
+ const jobs=(await d.prepare(`SELECT j.* FROM print_jobs j WHERE j.scope=? AND (j.cost_cents IS NULL OR j.cost_source='rule')
+ AND (j.accounting_mode<>'sku' OR NOT EXISTS(
+  SELECT 1 FROM json_each(j.member_keys) m WHERE NOT EXISTS(
+   SELECT 1 FROM digit_fulfillments f WHERE f.scope=j.scope AND f.order_key=m.value
+   AND f.status='print' AND (f.reason LIKE '人工确认打印：%' OR f.reason='产品中心数码打印自动归入核算，无需仓库安排生产'))))${where}`).bind(...args).all<PrintJob>()).results;
  if(!jobs.length)return;
  const keys=JSON.stringify(jobs.map(j=>[j.shop,j.order_id]));
  const all=(await d.prepare("SELECT * FROM orders WHERE scope=? AND (shop,order_id) IN(SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]') FROM json_each(?)) ORDER BY key").bind(scope,keys).all<OrderLine&{updated_at:number}>()).results;
@@ -20,10 +24,31 @@ export async function settleAutomaticPrintCosts(d:D1Database,scope:string,groups
  // Synced digital products use the configured pack size, including numeric SKU titles.
  const profiles=(await d.prepare("SELECT code,source_product,json_extract(config,'$.variant.supply_mode') supply_mode FROM product_supply_profiles WHERE scope=?").bind(scope).all<{code:string;source_product:string;supply_mode:string}>()).results;
  const pm=new Map(profiles.map(p=>[p.code,p]));context.products=context.products.map(p=>({...p,...pm.get(p.code)}));
+ // Price only explicitly routed transparent colour lines, using the stock layout as sheets per pack.
+ const colorLines=(await d.prepare(`SELECT f.order_key,o.code,(SELECT SUM(r.per_unit) FROM stock_rules r WHERE r.scope=o.scope AND r.sales_code=o.code) sheets
+ FROM digit_fulfillments f JOIN orders o ON o.scope=f.scope AND o.key=f.order_key
+ WHERE f.scope=? AND f.status='print' AND f.reason LIKE '人工确认打印：透明数字贴备注要求%' AND f.reason NOT LIKE '%打印前核对%'
+ AND (o.shop,o.order_id) IN (SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]') FROM json_each(?))`).bind(scope,keys).all<{order_key:string;code:string;sheets:number}>()).results;
+ const layouts=new Map(colorLines.map(r=>[r.order_key,r.sheets]));
  const calculate=createLinkedPrintEstimator(context.products,contextData(context));
  for(const {job,all:group,lines} of candidates){
   const frozen=job.cost_cents!=null&&job.basis===printBasis(lines)&&!job.needs_review&&job.estimate_snapshot?JSON.parse(job.estimate_snapshot):null;
   const estimate=frozen??calculate(lines);
+  if(!frozen&&job.accounting_mode==='sku'){
+   const priced=new Set<string>();
+   for(const row of estimate.rows){
+    const members=lines.filter(o=>o.code===row.code);
+    if(!members.length||members.some(o=>!layouts.has(o.key)))continue;
+    const sheets=row.sheets??members.reduce((sum,o)=>sum+o.quantity*layouts.get(o.key)!,0);
+    if(!Number.isSafeInteger(sheets)||sheets<=0)continue;
+    Object.assign(row,{sheets,cost_cents:200*sheets,printing_cents:200*sheets,cutting_cents:0,lamination_cents:0,issues:[],formula:sheets+'张 × 2元/张',rule_name:'透明数字贴彩色打印'});
+    priced.add(row.code);
+   }
+   if(priced.size){
+    estimate.issues=estimate.issues.filter((i:string)=>![...priced].some(c=>i.startsWith(c+'：')));
+    for(const k of ['sheets','cost_cents'] as const)estimate[k]=estimate.rows.some((r:{[P in typeof k]:number|null})=>r[k]==null)?null:estimate.rows.reduce((n:number,r:{[P in typeof k]:number|null})=>n+r[k]!,0);
+   }
+  }
   const complete=estimate.issues.length===0&&estimate.sheets!=null&&estimate.sheets>0&&estimate.cost_cents!=null&&Number.isSafeInteger(estimate.cost_cents);
   if(!complete&&job.cost_cents==null)continue;
   const now=Date.now(),rid='auto-print-cost:'+crypto.randomUUID(),guard='NOT EXISTS(SELECT 1 FROM receipts WHERE scope=? AND id=?)',ss:D1PreparedStatement[]=[];

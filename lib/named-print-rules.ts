@@ -30,7 +30,10 @@ export function createLinkedPrintEstimator(products:Product[],data:PrintData){
 }
 export function linkedRule(line:OrderLine,data:PrintData){const manual=data.printRuleMatches?.find(m=>m.shop===line.shop&&m.order_id===line.order_id&&m.code===line.code),link=data.printRuleLinks?.find(l=>l.code===line.code),match=manual??link;return {match,rule:data.printRules?.find(r=>r.id===match?.rule_id),source:manual?'order' as const:link?'sku' as const:'missing' as const};}
 export function piecesPerPack(line:OrderLine,product?:Product,override?:number|null){
- if(product?.source_product&&product.supply_mode==='打印定制')return packQuantity(product);
+ if(product?.source_product&&product.supply_mode==='打印定制'){
+  // Synced pack fields combine the count and unit. A set is a valid print unit.
+  return packQuantity({pack:product.pack.replace(/^(\d+)\s*套\s*$/,'$1')});
+ }
  if(override!=null)return override;
  const spec=line.spec.normalize('NFKC').replace(/\s+/g,'');
  const explicitRange=[...spec.matchAll(/(?<![\d.])\d+[-~～至到—–]\d+(?![\d.])/g)].some(m=>!/^(?:cm|厘米|公分)/i.test(spec.slice(m.index!+m[0].length)));
