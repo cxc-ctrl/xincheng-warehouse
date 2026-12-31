@@ -1,0 +1,10 @@
+.closed-review,.closed-choices,.closed-batch[open]{display:grid;gap:12px}
+.closed-review h3,.closed-review p,.closed-batch p{margin:0}
+.closed-choices label,.closed-batch label{display:flex;gap:10px;align-items:center;padding:10px;border:1px solid #dae4ee;border-radius:7px;cursor:pointer}
+.closed-choices label.chosen{border-color:#e78241;background:#fff6ef}
+.closed-choices label:has(input:disabled){opacity:.58;cursor:default}
+.closed-choices input[type=radio],.closed-batch input[type=checkbox]{width:16px;height:16px;min-height:0;flex:none;margin:0;accent-color:#e97e3c}
+.closed-choices small,.closed-batch small{display:block;color:#597089;margin-top:3px}
+.closed-batch{padding:12px 20px;border-bottom:1px solid #dae4ee;font-size:13px}
+.closed-batch summary{cursor:pointer;color:#214e80}
+.closed-batch .button{justify-self:start}

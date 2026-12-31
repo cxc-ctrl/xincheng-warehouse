@@ -4,7 +4,7 @@ import {manualStockCost} from './manual-stock-cost';
 import {CONFLICT_FILTERS,type ConflictReview} from './order-conflict-review';
 import {orderGroup} from './freight-reconciliation';
 export const MAIN_ORDER_FILTERS=[['all','全部订单'],['print','已确认打印'],['missing','未建立对应库存'],['unknown','备注无法识别'],['spec','规格 / 数量需核对']] as const;
-export const EXTRA_ORDER_FILTERS=[...CONFLICT_FILTERS,['unmatched','未匹配商品'],['missingSku','缺商家编码'],['cost','已人工核算'],['costReview','成本待核对'],['count','待盘点'],['audit','已扣记录待复核'],['suggest','建议整单打印'],['other','其他待核对'],['pending','全部待核对'],['valid','有效订单']] as const;
+export const EXTRA_ORDER_FILTERS=[...CONFLICT_FILTERS,['unmatched','未匹配商品'],['missingSku','缺商家编码'],['cost','已人工核算'],['costReview','成本待核对'],['count','待盘点'],['audit','已扣记录待复核'],['suggest','建议整单打印'],['closed','订单关闭待核实'],['other','其他待核对'],['pending','全部待核对'],['valid','有效订单']] as const;
 export type OrderFilter=typeof MAIN_ORDER_FILTERS[number][0]|typeof EXTRA_ORDER_FILTERS[number][0];
 export const DEFAULT_ORDER_FILTERS:OrderFilter[]=['pending'];
 const issueFilter:Record<DigitIssue['label'],OrderFilter>={'缺货':'other','未建对应库存':'missing','备注无法识别':'unknown','规格 / 数量需核对':'spec','待盘点':'count','已扣记录待复核':'audit','建议整单打印':'suggest','发货方式需核对':'other'};
@@ -14,7 +14,8 @@ export function toggleOrderFilter(selected:OrderFilter[],key:OrderFilter):OrderF
 }
 export function isUnmatchedOrder(order:OrderLine,known:ReadonlyMap<string,unknown>){return isValid(order.status)&&order.fulfillment_mode!=='print'&&!known.has(order.code)&&manualStockCost(order)==null;}
 function shippedForCost(o:OrderLine){
- return isValid(o.status)||o.status==='已关闭'&&!o.review&&o.shipped_at!=null&&(o.shipped_qty??0)>0;
+ if(o.closed_outcome==='unmade'||o.closed_return_ratio===1)return false;
+ return isValid(o.status)||!o.review&&(o.closed_outcome==='printed'||['已关闭','已取消'].includes(o.status)&&(o.shipped_at!=null||!!o.closed_outcome)&&(o.shipped_qty??0)>0);
 }
 export function missingOrderSku(o:OrderLine){
  return !o.code.trim()&&o.fulfillment_mode!=='print'&&(shippedForCost(o)||['待发货','已付款','未发货'].includes(o.status));
@@ -22,7 +23,7 @@ export function missingOrderSku(o:OrderLine){
 export function pendingPrintCostLines(orders:OrderLine[]){
  const candidates=new Map<string,string>(),recorded=new Set<string>(),needsReview=new Set<string>();
  for(const o of orders){
-  if(o.fulfillment_mode!=='print')continue;
+  if(o.fulfillment_mode!=='print'||o.closed_outcome==='unmade')continue;
   const group=orderGroup(o);
   if(o.printing_cost!=null)recorded.add(group);
   if(o.printing_needs_review)needsReview.add(group);
@@ -59,7 +60,7 @@ export function indexOrderFilters(orders:OrderLine[],choices:Map<string,{status:
   const issue=issues.get(order.key);if(issue&&(issue.label!=='缺货'||reviews.has(order.key)))filters.add(issueFilter[issue.label]);
   if(isUnmatchedOrder(order,known))filters.add('unmatched');
   const conflict=conflicts.get(order.key);if(conflict){filters.add(conflict.category);filters.add('pending');}
-  if(reviews.has(order.key)){filters.add('pending');if(!issue&&!filters.has('unmatched')&&!filters.has('missingSku')&&!conflict)filters.add('other');}
+  if(reviews.has(order.key)){filters.add('pending');if(order.review&&!conflict&&['已关闭','已取消'].includes(order.status)){filters.delete('other');filters.add('closed');}else if(!issue&&!filters.has('unmatched')&&!filters.has('missingSku')&&!conflict)filters.add('other');}
   for(const id of filters)counts[id]++;rows.push({order,filters});
  }
  return {rows,counts,printCosts,stockCosts};
