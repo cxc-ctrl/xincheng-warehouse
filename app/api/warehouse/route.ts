@@ -98,27 +98,17 @@ async function refreshAutomaticCosts(d:D1Database,scope:string,b:Record<string,a
   const recovered=b.final?await recoverPendingPrint(d,scope):[];
   await settleAutomaticPrintCosts(d,scope,[...b.lines,...recovered]);return;
  }
+ if(['product_center_sync','print_rule_save','print_rule_match','warehouse_digit_condition','digit_recheck'].includes(b.action)){
+  const groups=await recoverPendingPrint(d,scope);
+  if(b.action==='warehouse_digit_condition'){
+   if(groups.length)await settleAutomaticPrintCosts(d,scope,groups);
+   return;
+  }
+ }
  if(['digit_recheck','product_center_sync','print_rule_save','print_rule_match','print_catalog','print_size_rule','print_paper_settings','print_transfer','digit_print','order_review','shop_release','product','import_conflict_resolve'].includes(b.action))await settleAutomaticPrintCosts(d,scope);
 }
-export async function POST(req:Request):Promise<Response>{try{
- const sync=trustedSync(req),user=sync?sessionUser():await getChatGPTUser();if(!user)return json({error:"请先登录"},401);const origin=req.headers.get("origin");if(origin&&!siteOrigin(req,origin))return json({error:"来源不允许"},403);
- const raw=await req.text();if(raw.length>1000000)return json({error:"请求过大，请分批导入"},413);const b=JSON.parse(raw),scope=user.userId,now=Date.now();let d=db();const rid=str(b.request_id,200);if(!rid)throw new Error("缺少操作编号");
- if(sync&&!['product_center_sync_preview','product_center_sync','product_center_costs','product_center_sync_costs'].includes(b.action))return json({error:'同步凭证仅可用于产品资料同步'},403);
- if(b.action==='digit_rules_preview')return json({ok:true,digitImportPreview:await previewDigitRuleImport(d,scope,b.file)});
- if(b.action==='import_ignore_list')return json({ok:true,...await importIgnorePage(d,scope)});
- if(b.action==='import_ignore_preview')return json({ok:true,preview:await previewImportIgnore(d,scope,b)});
- if(b.action==='digit_rules_export')return json({ok:true,digitRuleExport:await readDigitRuleExport(d,scope,now)});
- if(b.action==='digit_remark_preview')return json({ok:true,remarkPreview:await previewRemark(d,scope,b)});
- if(b.action==='stock_loss_list')return json({ok:true,losses:await readStockLosses(d,scope,b)});
- if(b.action==='import_conflict_list')return json({ok:true,staged:await readImportConflicts(d,scope,b)});
- if(b.action==='inventory_entry_list')return json({ok:true,entries:await readInventoryEntries(d,scope,b)});
- if(b.action==='purchase_list')return json({ok:true,purchases:await readPurchases(d,scope,b)});
- if(b.action==='purchase_defaults')return json({ok:true,defaults:await readPurchaseDefaults(d,scope,b)});
- if(b.action==='product_center_costs')return json({ok:true,stockCosts:await readProductCenterCosts(d,scope,b)});
- if(b.action==='product_center_sync_costs')return json({ok:true,physicalCosts:await syncPhysicalCosts(d,scope,b,now)});
- if(b.action==='product_center_sync_preview')return json({ok:true,syncPreview:await previewProductSync(d,scope,b)});
- if(b.action==='shop_page')return json({ok:true,shopData:await readShopData(d,scope,b.page)});
- if(b.action==='review_print_recover'){
+const runningRecovery=new Map<string,Promise<Awaited<ReturnType<typeof runRecovery>>>>();
+async function runRecovery(d:D1Database,scope:string){
   const pending=async()=> (await d.prepare(`SELECT f.order_key,CASE
     WHEN f.reason NOT LIKE '建议整单打印：商品配置为数码打印%' THEN '其他打印建议'
     WHEN o.status NOT IN ('已发货','已完成') THEN '状态不适用'
@@ -139,7 +129,33 @@ export async function POST(req:Request):Promise<Response>{try{
   for(const row of remaining)reasons.set(row.reason,(reasons.get(row.reason)??0)+1);
   const converted=await d.prepare("SELECT count(*) n FROM digit_fulfillments WHERE scope=? AND status='print' AND order_key IN (SELECT value FROM json_each(?))").bind(scope,JSON.stringify(before.map(r=>r.order_key))).first<{n:number}>();
   const priced=await d.prepare("SELECT count(*) n FROM print_jobs WHERE scope=? AND cost_cents IS NOT NULL AND needs_review=0 AND (shop,order_id) IN(SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]') FROM json_each(?))").bind(scope,JSON.stringify(groups.map(g=>[g.shop,g.order_id]))).first<{n:number}>();
-  return json({ok:true,summary:'转入打印 '+converted?.n+' 条，本批有成本的订单 '+priced?.n+' 单，仍待核对 '+remaining.length+' 条。'+[...reasons].map(([label,n])=>label+' '+n+' 条').join('，')});
+  return {ok:true,changed:!!converted?.n||!!priced?.n,summary:'转入打印 '+converted?.n+' 条，本批有成本的订单 '+priced?.n+' 单，仍待核对 '+remaining.length+' 条。'+[...reasons].map(([label,n])=>label+' '+n+' 条').join('，')};
+}
+export async function POST(req:Request):Promise<Response>{try{
+ const sync=trustedSync(req),user=sync?sessionUser():await getChatGPTUser();if(!user)return json({error:"请先登录"},401);const origin=req.headers.get("origin");if(origin&&!siteOrigin(req,origin))return json({error:"来源不允许"},403);
+ const raw=await req.text();if(raw.length>1000000)return json({error:"请求过大，请分批导入"},413);const b=JSON.parse(raw),scope=user.userId,now=Date.now();let d=db();const rid=str(b.request_id,200);if(!rid)throw new Error("缺少操作编号");
+ if(sync&&!['product_center_sync_preview','product_center_sync','product_center_costs','product_center_sync_costs'].includes(b.action))return json({error:'同步凭证仅可用于产品资料同步'},403);
+ if(b.action==='digit_rules_preview')return json({ok:true,digitImportPreview:await previewDigitRuleImport(d,scope,b.file)});
+ if(b.action==='import_ignore_list')return json({ok:true,...await importIgnorePage(d,scope)});
+ if(b.action==='import_ignore_preview')return json({ok:true,preview:await previewImportIgnore(d,scope,b)});
+ if(b.action==='digit_rules_export')return json({ok:true,digitRuleExport:await readDigitRuleExport(d,scope,now)});
+ if(b.action==='digit_remark_preview')return json({ok:true,remarkPreview:await previewRemark(d,scope,b)});
+ if(b.action==='stock_loss_list')return json({ok:true,losses:await readStockLosses(d,scope,b)});
+ if(b.action==='import_conflict_list')return json({ok:true,staged:await readImportConflicts(d,scope,b)});
+ if(b.action==='inventory_entry_list')return json({ok:true,entries:await readInventoryEntries(d,scope,b)});
+ if(b.action==='purchase_list')return json({ok:true,purchases:await readPurchases(d,scope,b)});
+ if(b.action==='purchase_defaults')return json({ok:true,defaults:await readPurchaseDefaults(d,scope,b)});
+ if(b.action==='product_center_costs')return json({ok:true,stockCosts:await readProductCenterCosts(d,scope,b)});
+ if(b.action==='product_center_sync_costs')return json({ok:true,physicalCosts:await syncPhysicalCosts(d,scope,b,now)});
+ if(b.action==='product_center_sync_preview')return json({ok:true,syncPreview:await previewProductSync(d,scope,b)});
+ if(b.action==='shop_page')return json({ok:true,shopData:await readShopData(d,scope,b.page)});
+ if(b.action==='review_print_recover'){
+  let task=runningRecovery.get(scope);
+  if(!task){
+   task=runRecovery(d,scope).finally(()=>runningRecovery.delete(scope));
+   runningRecovery.set(scope,task);
+  }
+  return json(await task);
  }
  if(b.action==='print_auto_cost_refresh'){await recoverPendingPrint(d,scope);await settleAutomaticPrintCosts(d,scope);return json({ok:true});}
  if(await d.prepare("SELECT id FROM receipts WHERE scope=? AND id=?").bind(scope,rid).first()){await refreshAutomaticCosts(d,scope,b);return json({ok:true,repeated:true,...await orderResponse(d,scope,b),...(b.action==="product"?{productRefresh:await readProductRefresh(d,scope,str(b.product?.code))}:b.action==="product_delete"?await deletedProductResult(d,scope,str(b.code)):{})});}

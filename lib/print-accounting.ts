@@ -80,14 +80,14 @@ export async function recoverPendingPrint(d:D1Database,scope:string){
   ss.push(d.prepare('INSERT INTO receipts(scope,id,at) VALUES(?,?,?)').bind(scope,rid,now));
   await d.batch(ss);
  }
- // Already classified magnets may still have an empty printing cost.
+ // Retry an interrupted cost phase even when membership was already saved.
  const unpriced=(await d.prepare(`SELECT DISTINCT j.shop,j.order_id FROM print_jobs j
  JOIN orders o ON o.scope=j.scope AND o.shop=j.shop AND o.order_id=j.order_id
- JOIN product_supply_profiles p ON p.scope=o.scope AND p.code=o.code
+ JOIN digit_fulfillments f ON f.scope=o.scope AND f.order_key=o.key
  WHERE j.scope=? AND j.accounting_mode='sku' AND j.cost_cents IS NULL AND j.status<>'cancelled'
- AND o.code LIKE '%-YNDLBXT-%' AND o.status IN ('已发货','已完成')
+ AND o.status IN ('已发货','已完成') AND o.review=0 AND o.deducted_qty=0
  AND o.key IN (SELECT value FROM json_each(j.member_keys))
- AND json_extract(p.config,'$.variant.cost')>0`).bind(scope).all<Group>()).results;
+ AND f.status='print' AND f.reason='产品中心数码打印自动归入核算，无需仓库安排生产'`).bind(scope).all<Group>()).results;
  return [...groups,...unpriced,...await routeConditionalDigits(d,scope)];
 }
 

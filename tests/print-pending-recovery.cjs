@@ -16,11 +16,18 @@ const status=id=>sql.prepare("SELECT status FROM digit_fulfillments WHERE order_
  const before=await readReviewQueue(db,'isolated','user');
  assert.equal(before.digitFulfillments.filter(f=>f.status==='pending').length,141);
  const result=await send({action:'review_print_recover'});
+ assert.equal(result.changed,true);
  assert.match(result.summary,/转入打印 138 条.*仍待核对 3 条/);
  const after=await readReviewQueue(db,'isolated','user');
  assert.equal(after.digitFulfillments.filter(f=>f.status==='pending').length,3);
  assert.equal(after.omitted.print+after.digitFulfillments.filter(f=>f.status==='print').length,142);
  assert.match((await send({action:'review_print_recover'})).summary,/转入打印 0 条/);
+ sql.exec("UPDATE print_jobs SET cost_cents=NULL WHERE order_id='hist3'");
+ await send({action:'review_print_recover'});
+ assert.equal(job('hist3').cost_cents,150);
+ sql.exec("DELETE FROM print_jobs WHERE order_id='hist4'; UPDATE digit_fulfillments SET status='pending',reason='建议整单打印：商品配置为数码打印，须人工确认' WHERE order_key LIKE '%\"hist4\"%'");
+ await send({action:'warehouse_digit_condition',condition:{color:'透明',size:10,start:1,end:100,out_of_range:'建议整单打印',shortage:'人工核对',print_rule_id:'',enabled:1,updated_at:0}});
+ assert.equal(job('hist4').cost_cents,150);
  await imported([line('trigger','REG',1)]);
  for(let i=0;i<141;i++){assert.equal(status('hist'+i),i<3?'pending':'print');if(i>=3)assert.equal(job('hist'+i).cost_cents,150);}
  assert.equal(job('new').cost_cents,371);
