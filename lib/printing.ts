@@ -17,8 +17,8 @@ export const PRINT_STATUS={queued:'待打印',producing:'生产中',done:'已完
 export const PRINT_ORDER_STATUS={queued:'待发货',done:'已完成',review:'订单需核对'} as const;
 // Fulfilment comes from ERP, independently of whether actual cost has been entered.
 export function printOrderStatus(lines:OrderLine[]):keyof typeof PRINT_ORDER_STATUS{
- if(!lines.length||lines.some(o=>!['待发货','已付款','已发货','已完成'].includes(o.status)))return 'review';
- return lines.every(o=>o.status==='已发货'||o.status==='已完成')?'done':'queued';
+ if(!lines.length||lines.some(o=>!o.closed_outcome&&!['待发货','已付款','已发货','已完成'].includes(o.status)))return 'review';
+ return lines.every(o=>o.closed_outcome||o.status==='已发货'||o.status==='已完成')?'done':'queued';
 }
 export function printCostNeedsReview(job:Pick<PrintJob,'cost_cents'|'needs_review'|'basis'>,lines:OrderLine[]){return job.cost_cents!=null&&(!!job.needs_review||job.basis!==printBasis(lines));}
 export const printGroup=(o:Pick<OrderLine,'shop'|'order_id'>)=>JSON.stringify([o.shop,o.order_id]);

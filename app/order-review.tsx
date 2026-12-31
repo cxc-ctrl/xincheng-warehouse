@@ -1,4 +1,6 @@
 "use client";
+import {ClosedReview} from './closed-review';
+import {isClosedReview} from '../lib/closed-review';
 import {sourceDetails,sourceReviewText} from '../lib/order-sources';
 import {describeOrderConflict} from '../lib/order-conflict-review';
 import OrderConflictNotice from './order-conflict-notice';
@@ -31,6 +33,14 @@ export default function OrderReview({orderLines,printJob,focusPrintCost=false,fo
  const conflictReview=conflict?describeOrderConflict(order,conflict):null;
  const summary=<div className="selected-sku"><ProductImages product={p||{name:order.title}}/><div><strong>{p?.name||order.title||order.code}</strong><code>{order.code||'未填编码'}</code><small>订单 {order.order_id} · {order.shop}</small></div></div>;
  const waybillNotice=missingWaybill&&<section className="note-box"><h3>缺运单号，打包费无法计算</h3><p>在 ERP 核对实际运单号，再导出并重新导入这笔订单。运单号补齐后，系统会按现有规则计算打包费。</p>{onImportOrder&&<button type="button" className="button secondary" disabled={busy} onClick={onImportOrder}>导入订单</button>}</section>;
+ if(isClosedReview(order)&&!conflict){
+  const blocked=!!order.outbound_items||!!sourceDetails(order)?.shipment_confirmed;
+  const priorReturns=returns.filter(r=>r.order_key===order.key);
+  return <div className="modal-form">{summary}
+   <ClosedReview key={order.key} order={order} parts={orderStocks} remaining={remaining} printed={wholePrint||choice?.status==='print'} blocked={blocked} priorReturns={priorReturns} busy={busy} onAction={onAction}/>
+   {sourceDetails(order)&&order.shipped_at&&!shipped&&!blocked&&!priorReturns.length&&<button className="button secondary" disabled={busy} onClick={()=>void onAction({...base,mode:'source_shipment'},'已按盘点时间处理出库。')}>确认实际发货，按盘点时间记录出库</button>}
+  </div>;
+ }
  if(missingWaybill&&focusMissingWaybill)return <div className="modal-form">{summary}{waybillNotice}</div>;
  const proposal=conflict&&readSkuMismatchProposal(conflict);
  if(conflictReview?.category==='conflict_sku'){
@@ -44,38 +54,6 @@ export default function OrderReview({orderLines,printJob,focusPrintCost=false,fo
   return <div className="modal-form">{summary}{waybillNotice}{wholePrint||choice?.status==='print'||order.outbound_items
    ?<p className="note-box">这条明细已有打印或手工出库记录，请先核对实际发货方式。</p>
    :<OrderMatchSku key={order.key} order={order} products={products} rules={rules} stocks={stocks} variants={variants} busy={busy} onAction={onAction}/>}</div>;
- }
- const closedReview=!!order.review&&!conflict&&['已关闭','已取消'].includes(order.status);
- const lineDeducted=(order.deducted_qty??0)>0||orderStocks.some(s=>s.order_key===order.key&&s.deducted_qty>0);
- if(closedReview){
-  const blocked=lineDeducted||!!order.outbound_items||returns.some(r=>r.order_key===order.key)||sourceDetails(order)?.shipment_confirmed;
-  const printed=wholePrint||choice?.status==='print';
-  const canReceive=!printed&&remaining.some(i=>i.max>0);
-  return <div className="modal-form">{summary}
-   <section className="note-box"><h3>{order.status} · 请核对实际发货情况</h3>
-    <p>仅处理这条明细。同单其他商品不变，已有打印成本保留。</p>
-    {blocked?<p>已有扣库、出库确认或退货记录，请核对流水。未收到实物请勿登记入库。</p>:
-     <button className="button primary" disabled={busy} onClick={()=>{
-      if(window.confirm('确认 '+order.code+' 实际未发货？本明细实发数量将改为 0，不调整库存，保留已有成本。'))
-       void onAction({...base,mode:'not_shipped'},'已确认本明细未发货，无需补填发货成本。');
-     }}>未发货 / 发货失败</button>}
-    {shipped>0&&<button className="button secondary" disabled={busy} onClick={()=>{
-     if(window.confirm('确认本明细确实发出，保留原出库记录，本次不回补库存？'))
-      void onAction({...base,mode:'return',items:[],note:'确实发货，本次无需回补库存'},'已记录发货核对结果，库存不变。');
-    }}>已发货，无需回补库存</button>}
-    {printed&&<p>打印商品不回补现货。实际已发货的商品可在核对后处理成本。</p>}
-   </section>
-   {canReceive&&<form onSubmit={e=>{
-    e.preventDefault();
-    const selected=remaining.filter(i=>Number(quantities[i.kind+i.code])>0).map(i=>({kind:i.kind,code:i.code,quantity:Number(quantities[i.kind+i.code])}));
-    if(selected.length)void onAction({...base,mode:'return',items:selected,note:note.trim(),at:chinaTime(returnAt)},'已登记实际退回数量。');
-   }}><h3>已收到退货，登记入库</h3>
-   {remaining.filter(i=>i.max>0).map(i=><label key={i.kind+i.code}>{i.code} · 最多 {i.max} {i.unit}<input disabled={busy} type="number" min="0" max={i.max} step="1" value={quantities[i.kind+i.code]??''} onChange={e=>setQuantities({...quantities,[i.kind+i.code]:e.target.value})}/></label>)}
-   <label>实际收货时间<input required type="datetime-local" step="1" value={returnAt} onChange={e=>setReturnAt(e.target.value)}/></label>
-   <label>核对说明<textarea required maxLength={1000} value={note} onChange={e=>setNote(e.target.value)}/></label>
-   <button className="button primary" disabled={busy||!note.trim()||!remaining.some(i=>Number(quantities[i.kind+i.code])>0)}>确认退货入库</button></form>}
-   {sourceDetails(order)&&order.shipped_at&&!shipped&&!blocked&&<button className="button secondary" disabled={busy} onClick={()=>void onAction({...base,mode:'source_shipment'},'已按盘点时间处理出库。')}>确认实际发货，按盘点时间记录出库</button>}
-  </div>;
  }
  if(focusPrintCost&&!conflict){
   const printLines=printJob?printJobLines(printJob,allLines):allLines.filter(line=>line.fulfillment_mode==='print');

@@ -1,6 +1,6 @@
 import {sourceDetails} from './order-sources';
 import {isValid,type OrderLine,type Product,type PhysicalStock,type StockRule} from './model';
-export function orderFingerprint(o:OrderLine){const fields:unknown[]=[o.status,o.quantity,o.order_time,o.amount??null,o.cost??null,o.shipped_at??null,o.source_updated_at??null,o.shipped_qty??0,o.cutoff_ack_at??null,o.buyer_remark??'',o.seller_remark??''];if(o.source_details)fields.push(o.source_details);return JSON.stringify(fields);}
+export function orderFingerprint(o:OrderLine){const fields:unknown[]=[o.status,o.quantity,o.order_time,o.amount??null,o.cost??null,o.shipped_at??null,o.source_updated_at??null,o.shipped_qty??0,o.cutoff_ack_at??null,o.buyer_remark??'',o.seller_remark??''];if(o.source_details)fields.push(o.source_details);if(o.closed_outcome)fields.push(o.closed_outcome,o.closed_return_ratio??null);return JSON.stringify(fields);}
 export function importDecision(old:OrderLine|undefined,next:OrderLine):'apply'|'ignore'|'conflict'{
  if(!old)return 'apply';
  if(old.source_updated_at&&next.source_updated_at&&next.source_updated_at<old.source_updated_at)return 'ignore';

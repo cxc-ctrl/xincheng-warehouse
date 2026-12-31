@@ -188,8 +188,13 @@ export async function POST(req:Request):Promise<Response>{try{
   statements.push(d.prepare(`INSERT INTO warehouse_settings(scope,import_test_mode,active_test_import,updated_at) SELECT ?,?,0,? WHERE ${guard} ON CONFLICT(scope) DO UPDATE SET import_test_mode=excluded.import_test_mode,updated_at=excluded.updated_at`).bind(scope,b.enabled?1:0,now,scope,rid));
  }else if(b.action==="inventory_association"){
   await appendInventoryAssociation(b,d,scope,now,rid,statements,guard,{str,qty,cost,timestamp});
+ }else if(b.action==='closed_batch'){
+  if(!Array.isArray(b.lines)||!b.lines.length||b.lines.length>40||new Set(b.lines.map((l:OrderLine)=>l.key)).size!==b.lines.length)throw Error('每次请选择 1 至 40 条不同的明细');
+  for(const line of b.lines){
+   await appendOrderReview({action:'order_review',mode:'closed',outcome:b.outcome,key:line.key,fingerprint:line.fingerprint,deductions:line.deductions,printed:line.printed,items:line.items,at:b.at,operator:user.displayName},d,scope,now,rid,statements,guard,{str,qty,cost,timestamp},true);
+  }
  }else if(b.action==="order_review"){
-  await appendOrderReview(b,d,scope,now,rid,statements,guard,{str,qty,cost,timestamp});
+  await appendOrderReview({...b,operator:user.displayName},d,scope,now,rid,statements,guard,{str,qty,cost,timestamp});
  }else if(b.action==="revoke_count"){
   await appendRevokeCount(b,d,scope,now,rid,statements,guard,{str});
  }else if(b.action==="inventory_group"){

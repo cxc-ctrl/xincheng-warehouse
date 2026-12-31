@@ -25,13 +25,21 @@ export function enrichPrinting<T extends OrderLine>(orders:T[],jobs:PrintAccount
   if(!members.length)continue;
   const needsReview=printCostNeedsReview(job,members),status=printOrderStatus(members),cost=job.cost_cents==null?null:job.cost_cents/100;
   const allocations=new Map<string,number>();
-  if(includeAllocations&&job.cost_cents!=null&&job.status==='done'&&!needsReview){
+  const cancelled=members.filter(o=>o.closed_outcome==='unmade');
+  if((includeAllocations||cancelled.length)&&job.cost_cents!=null&&job.status==='done'&&!needsReview){
    const rows=job.cost_source==='rule'&&job.estimate_snapshot?JSON.parse(job.estimate_snapshot).rows as {code:string;cost_cents:number}[]:null;
    if(rows&&rows.reduce((n,r)=>n+r.cost_cents,0)===job.cost_cents){
     for(const row of rows)for(const [orderKey,value] of allocateCents(row.cost_cents,members.filter(o=>o.code===row.code).map(o=>o.key)))allocations.set(orderKey,value/100);
    }else for(const [orderKey,value] of allocateCents(job.cost_cents,members.map(o=>o.key)))allocations.set(orderKey,value/100);
   }
-  for(const order of members)priced.set(order.key,{...order,fulfillment_mode:'print',printing_note:job.note,printing_cost:cost,printing_allocated_cost:allocations.get(order.key)??null,printing_needs_review:needsReview,printing_status:status});
+  // Subtract only cancelled shares. Never reallocate them to other SKUs.
+  const excluded=cancelled.reduce((n,o)=>n+Math.round((allocations.get(o.key)??0)*100),0);
+  const total=cost==null?null:cancelled.length===0?cost:allocations.size===members.length?(job.cost_cents!-excluded)/100:null;
+  for(const order of members){
+   const voided=order.closed_outcome==='unmade';
+   priced.set(order.key,{...order,fulfillment_mode:'print',printing_note:job.note,printing_cost:voided?0:total,
+    printing_allocated_cost:voided?0:allocations.get(order.key)??null,printing_needs_review:!voided&&needsReview,printing_status:status});
+  }
  }
  return orders.map(order=>priced.get(order.key)??order);
 }

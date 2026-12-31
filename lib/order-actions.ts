@@ -1,3 +1,4 @@
+import {appendClosedDecision} from './closed-review-actions';
 import {appendEntryRecord} from './inventory-entry-actions';
 import {sourceDetails,sourceNeedsReview,validateSource} from './order-sources';
 import {ignoredOrderCode,readImportIgnoreRules} from './order-scope';
@@ -35,7 +36,7 @@ function appendShipmentRebase(d:D1Database,ss:D1PreparedStatement[],scope:string
  ss.push(d.prepare(`UPDATE orders SET deducted_qty=CASE WHEN EXISTS(SELECT 1 FROM products WHERE scope=orders.scope AND code=orders.code AND stock_mode='direct' AND tracking_enabled=1 AND quantity IS NOT NULL AND count_at>=COALESCE(tracking_at,0)) THEN CASE WHEN (SELECT count_at FROM products WHERE scope=orders.scope AND code=orders.code)<? THEN shipped_qty ELSE 0 END ELSE deducted_qty END,reset=0,updated_at=? WHERE scope=? AND key=? AND ${guard}`).bind(at,now,scope,key,scope,rid));
 }
 function guardOrder(d:D1Database,ss:D1PreparedStatement[],scope:string,o:OrderLine,rid:string,guard:string){
- ss.push(d.prepare(`SELECT CASE WHEN ${guard} AND NOT EXISTS(SELECT 1 FROM orders WHERE scope=? AND key=? AND status=? AND quantity=? AND order_time=? AND amount IS ? AND cost IS ? AND shipped_at IS ? AND source_updated_at IS ? AND shipped_qty=? AND cutoff_ack_at IS ? AND buyer_remark=? AND seller_remark=? AND source_details=?) THEN json('订单已更新，请刷新后重试') ELSE 1 END`).bind(scope,rid,scope,o.key,o.status,o.quantity,o.order_time,o.amount,o.cost,o.shipped_at??null,o.source_updated_at??null,o.shipped_qty??0,o.cutoff_ack_at??null,o.buyer_remark??'',o.seller_remark??'',o.source_details??''));
+ ss.push(d.prepare(`SELECT CASE WHEN ${guard} AND NOT EXISTS(SELECT 1 FROM orders WHERE scope=? AND key=? AND status=? AND quantity=? AND order_time=? AND amount IS ? AND cost IS ? AND shipped_at IS ? AND source_updated_at IS ? AND shipped_qty=? AND cutoff_ack_at IS ? AND buyer_remark=? AND seller_remark=? AND source_details=? AND closed_outcome IS ? AND review=?) THEN json('订单已更新，请刷新后重试') ELSE 1 END`).bind(scope,rid,scope,o.key,o.status,o.quantity,o.order_time,o.amount,o.cost,o.shipped_at??null,o.source_updated_at??null,o.shipped_qty??0,o.cutoff_ack_at??null,o.buyer_remark??'',o.seller_remark??'',o.source_details??'',o.closed_outcome??null,o.review??0));
 }
 
 async function siblingSkuMismatch(d:D1Database,scope:string,o:OrderLine){
@@ -157,6 +158,10 @@ export async function appendOrderImport(raw:OrderLine&{shared_order_remarks?:boo
  const importBasis=outbound&&old?{...o,shipped_at:old.shipped_at}:o;
  let decision=force?'apply':importDecision(old??undefined,importBasis);if(decision==='ignore')return;
  if(unpaidKind==='cancel')decision='apply';
+ if(old?.closed_outcome&&(!['已关闭','已取消'].includes(o.status)||old.quantity!==o.quantity||old.spec!==o.spec)){
+  if(force)throw Error('这条明细已经确认发货结果，请核实原处理记录，不能直接覆盖');
+  decision='conflict';
+ }
  if(old)guardOrder(d,ss,scope,old,rid,guard);
  else ss.push(d.prepare(`SELECT CASE WHEN ${guard} AND EXISTS(SELECT 1 FROM orders WHERE scope=? AND key=?) THEN json('订单已由另一批次录入，请刷新重试') ELSE 1 END`).bind(scope,rid,scope,o.key));
  const priorMismatch=old?await d.prepare(`SELECT * FROM order_conflicts WHERE scope=? AND order_key=? AND reason=?`)
@@ -184,6 +189,13 @@ export async function appendOrderImport(raw:OrderLine&{shared_order_remarks?:boo
   ss.push(d.prepare(`INSERT INTO order_conflicts(scope,order_key,payload,reason,fingerprint,created_at) SELECT ?,?,?,?,?,? WHERE ${guard} ON CONFLICT(scope,order_key) DO UPDATE SET payload=excluded.payload,reason=excluded.reason,fingerprint=excluded.fingerprint,created_at=excluded.created_at`).bind(scope,o.key,JSON.stringify(o),'本次数据与已保存订单不同，缺少可确认先后顺序的更新时间；已保留原订单和库存。',orderFingerprint(old!),now,scope,rid));return;
  }
  appendOrderFinance(d,scope,o,now,rid,ss,guard);
+ // Keep confirmed physical and printing decisions on later ERP exports. Refresh money only.
+ if(old?.closed_outcome){
+  ss.push(d.prepare(`UPDATE orders SET amount=COALESCE(?,amount),cost=COALESCE(?,cost),source_updated_at=COALESCE(?,source_updated_at),updated_at=? WHERE scope=? AND key=? AND ${guard}`).bind(o.amount??null,o.cost??null,o.source_updated_at??null,now,scope,o.key,scope,rid));
+  const saved={...old,amount:o.amount??old.amount,cost:o.cost??old.cost,source_updated_at:o.source_updated_at??old.source_updated_at};
+  ss.push(d.prepare(`UPDATE order_conflicts SET fingerprint=? WHERE scope=? AND order_key=? AND ${guard}`).bind(orderFingerprint(saved),scope,o.key,scope,rid));
+  return;
+ }
  const execution=(detail?.shipment_confirmed||releaseStaged&&confirmSourceShipment)&&o.shipped_at&&!isValid(o.status)?{...o,status:'已发货'}:o;
  const awaitingReplacement=!outbound&&!old?.shipped_qty&&isValid(execution.status)&&needsReplacementReview(o);
  const wholePrint=!awaitingReplacement&&!outbound&&await appendPrintingImport(d,scope,execution,old??undefined,now,rid,ss,guard);
@@ -210,8 +222,8 @@ export async function appendOrderImport(raw:OrderLine&{shared_order_remarks?:boo
  ss.push(d.prepare(`UPDATE order_conflicts SET fingerprint=? WHERE scope=? AND order_key=? AND ${guard}`).bind(orderFingerprint(saved),scope,o.key,scope,rid));
  if(unpaidKind==='cancel')ss.push(d.prepare(`DELETE FROM order_conflicts WHERE scope=? AND order_key=? AND ${guard}`).bind(scope,o.key,scope,rid));
 }
-export async function appendOrderReview(b:Record<string,any>,d:D1Database,scope:string,now:number,rid:string,ss:D1PreparedStatement[],guard:string,v:Validators){
- const key=v.str(b.key,1000),o=await d.prepare('SELECT * FROM orders WHERE scope=? AND key=?').bind(scope,key).first<OrderLine>();
+export async function appendOrderReview(b:Record<string,any>,d:D1Database,scope:string,now:number,rid:string,ss:D1PreparedStatement[],guard:string,v:Validators,batchReview=false){
+ const key=v.str(b.key,1000),o=await d.prepare('SELECT * FROM orders WHERE scope=? AND key=?').bind(scope,key).first<OrderLine&{updated_at:number;reset:number}>();
  if(!o||v.str(b.fingerprint,12000)!==orderFingerprint(o))throw new Error('订单已变化，请刷新后核对');
  guardOrder(d,ss,scope,o,rid,guard);
  const audit=(note:string)=>ss.push(d.prepare(`INSERT INTO movements(scope,id,code,kind,type,delta,note,at,reference,unit) SELECT ?,?,?,'order','订单核对',0,?,?,?,'份' WHERE ${guard}`).bind(scope,crypto.randomUUID(),o.code,note,now,key,scope,rid));
@@ -229,6 +241,12 @@ export async function appendOrderReview(b:Record<string,any>,d:D1Database,scope:
   await appendAutoPrintAccounting(d,scope,[b.mode==='accept'?JSON.parse(c.payload):o],now,rid,ss,guard,true);
   audit((b.mode==='accept'?'采用本次订单数据':'保留原订单数据')+'；原数据 '+orderFingerprint(o)+'；待核对数据 '+c.payload);return;
  }
+ const closingReturn=b.mode==='closed'&&b.outcome==='returned';
+ if(b.mode==='closed'){
+  const result=await appendClosedDecision({...b,note:v.str(b.note??'',900)},o,d,scope,now,rid,ss,guard);
+  if(!result.stockReturn){audit(result.note+' · 原实发 '+(o.shipped_qty??0)+' 份');return;}
+  b={...b,mode:'return',items:result.usePrior?[]:b.items,note:result.note};
+ }
  if(b.mode==='not_shipped'){
   if(!['已关闭','已取消'].includes(o.status)||!o.review||sourceDetails(o)?.shipment_confirmed)throw Error('请刷新，当前明细不适用未发货核对');
   const eligible=`SELECT 1 FROM orders x WHERE x.scope=? AND x.key=? AND x.review=1 AND COALESCE(x.deducted_qty,0)=0
@@ -237,7 +255,7 @@ export async function appendOrderReview(b:Record<string,any>,d:D1Database,scope:
    AND NOT EXISTS(SELECT 1 FROM manual_outbound_links m WHERE m.scope=x.scope AND m.order_key=x.key)
    AND NOT EXISTS(SELECT 1 FROM order_conflicts c WHERE c.scope=x.scope AND c.order_key=x.key)`;
   if(!await d.prepare(eligible).bind(scope,key).first())throw Error('请先核实扣库、手工出库、退货或导入冲突，不能直接确认未发货');
-  ss.push(d.prepare(`SELECT CASE WHEN ${guard} AND NOT EXISTS(${eligible}) THEN json('出库记录已变化，请刷新') ELSE 1 END`).bind(scope,rid,scope,key,scope,rid));
+  ss.push(d.prepare(`SELECT CASE WHEN ${guard} AND NOT EXISTS(${eligible}) THEN json('出库记录已变化，请刷新') ELSE 1 END`).bind(scope,rid,scope,key));
   ss.push(d.prepare(`UPDATE orders SET shipped_qty=0,review=0,updated_at=? WHERE scope=? AND key=? AND ${guard}`).bind(now,scope,key,scope,rid));
   audit('确认未发货，仅本明细；原发货数量 '+(o.shipped_qty??0)+'，原发货时间 '+(o.shipped_at??'无')+'。保留原始时间及已有成本，不调整库存。');
   return;
@@ -284,6 +302,18 @@ export async function appendOrderReview(b:Record<string,any>,d:D1Database,scope:
   ss.push(d.prepare(`UPDATE ${table} SET quantity=quantity+CASE WHEN count_at<? THEN ? ELSE 0 END,updated_at=? WHERE scope=? AND code=? AND ${guard}`).bind(at,n,now,scope,code,scope,rid));
   if(n)ss.push(d.prepare(`INSERT INTO movements(scope,id,code,kind,type,delta,note,at,effective_at,reference,unit) SELECT ?,?,?,?,'退货入库',?,?,?,?,?,? WHERE ${guard}`).bind(scope,crypto.randomUUID(),code,kind,n,'订单 '+o.order_id+'；'+note+(at<=(stock.count_at??0)?'；不晚于盘点截止，数量已包含在盘点中':''),now,at,key,stock.unit,scope,rid));
  }
- if(entryItems.length)appendEntryRecord(d,ss,scope,rid,guard,'退货入库',o.order_id,key,entryItems,note,String(b.operator||'仓库管理员'),at,now);
+ if(closingReturn||entryItems.length&&(o.closed_outcome==='sent'||o.closed_outcome==='returned')){
+  // Only prorate an order-line cost when every component was returned at the same ratio.
+  const expected=actualItems??(await d.prepare('SELECT stock_code AS code,COALESCE(allocated_qty,?)*per_unit AS quantity FROM order_effective_rules WHERE scope=? AND order_key=?').bind(o.shipped_qty??0,scope,key).all<{code:string;quantity:number}>()).results;
+  const totals=expected.length?expected:[{code:o.code,quantity:o.shipped_qty??0}];
+  // Read all receipts inside this batch, after inserts, including concurrently committed returns.
+  ss.push(d.prepare(`WITH ratios AS (
+   SELECT 1.0*COALESCE((SELECT SUM(r.quantity) FROM order_returns r WHERE r.scope=? AND r.order_key=? AND r.code=json_extract(i.value,'$.code') AND r.kind=json_extract(i.value,'$.kind')),0)
+     /NULLIF(json_extract(i.value,'$.quantity'),0) AS ratio FROM json_each(?) i
+  ) UPDATE orders SET closed_outcome='returned',closed_return_ratio=(
+   SELECT CASE WHEN COUNT(ratio)=COUNT(*) AND MIN(ratio)=MAX(ratio) AND MIN(ratio) BETWEEN 0 AND 1 THEN MIN(ratio) END FROM ratios
+  ) WHERE scope=? AND key=? AND ${guard}`).bind(scope,key,JSON.stringify(totals.map(r=>({code:r.code,quantity:r.quantity,kind:'kind' in r?r.kind:expected.length?'physical':'product'}))),scope,key,scope,rid));
+ }
+ if(entryItems.length)appendEntryRecord(d,ss,scope,rid,guard,'退货入库',o.order_id,key,entryItems,note,String(b.operator||'仓库管理员'),at,now,batchReview?crypto.randomUUID():rid);
  ss.push(d.prepare(`UPDATE orders SET review=0,updated_at=? WHERE scope=? AND key=? AND ${guard}`).bind(now,scope,key,scope,rid));audit(note+(b.items.length?'；已登记实际退货入库。':'；本次无需库存回补。'));
 }
