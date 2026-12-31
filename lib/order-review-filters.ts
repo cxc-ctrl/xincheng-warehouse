@@ -14,7 +14,7 @@ export function toggleOrderFilter(selected:OrderFilter[],key:OrderFilter):OrderF
 }
 export function isUnmatchedOrder(order:OrderLine,known:ReadonlyMap<string,unknown>){return isValid(order.status)&&order.fulfillment_mode!=='print'&&!known.has(order.code)&&manualStockCost(order)==null;}
 function shippedForCost(o:OrderLine){
- return isValid(o.status)||o.status==='已关闭'&&o.shipped_at!=null&&(o.shipped_qty??0)>0;
+ return isValid(o.status)||o.status==='已关闭'&&!o.review&&o.shipped_at!=null&&(o.shipped_qty??0)>0;
 }
 export function missingOrderSku(o:OrderLine){
  return !o.code.trim()&&o.fulfillment_mode!=='print'&&(shippedForCost(o)||['待发货','已付款','未发货'].includes(o.status));

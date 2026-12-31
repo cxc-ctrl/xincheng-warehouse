@@ -229,6 +229,19 @@ export async function appendOrderReview(b:Record<string,any>,d:D1Database,scope:
   await appendAutoPrintAccounting(d,scope,[b.mode==='accept'?JSON.parse(c.payload):o],now,rid,ss,guard,true);
   audit((b.mode==='accept'?'采用本次订单数据':'保留原订单数据')+'；原数据 '+orderFingerprint(o)+'；待核对数据 '+c.payload);return;
  }
+ if(b.mode==='not_shipped'){
+  if(!['已关闭','已取消'].includes(o.status)||!o.review||sourceDetails(o)?.shipment_confirmed)throw Error('请刷新，当前明细不适用未发货核对');
+  const eligible=`SELECT 1 FROM orders x WHERE x.scope=? AND x.key=? AND x.review=1 AND COALESCE(x.deducted_qty,0)=0
+   AND NOT EXISTS(SELECT 1 FROM order_stocks s WHERE s.scope=x.scope AND s.order_key=x.key AND s.deducted_qty>0)
+   AND NOT EXISTS(SELECT 1 FROM order_returns r WHERE r.scope=x.scope AND r.order_key=x.key)
+   AND NOT EXISTS(SELECT 1 FROM manual_outbound_links m WHERE m.scope=x.scope AND m.order_key=x.key)
+   AND NOT EXISTS(SELECT 1 FROM order_conflicts c WHERE c.scope=x.scope AND c.order_key=x.key)`;
+  if(!await d.prepare(eligible).bind(scope,key).first())throw Error('请先核实扣库、手工出库、退货或导入冲突，不能直接确认未发货');
+  ss.push(d.prepare(`SELECT CASE WHEN ${guard} AND NOT EXISTS(${eligible}) THEN json('出库记录已变化，请刷新') ELSE 1 END`).bind(scope,rid,scope,key,scope,rid));
+  ss.push(d.prepare(`UPDATE orders SET shipped_qty=0,review=0,updated_at=? WHERE scope=? AND key=? AND ${guard}`).bind(now,scope,key,scope,rid));
+  audit('确认未发货，仅本明细；原发货数量 '+(o.shipped_qty??0)+'，原发货时间 '+(o.shipped_at??'无')+'。保留原始时间及已有成本，不调整库存。');
+  return;
+ }
  if(b.mode==='source_shipment'){
   const detail=sourceDetails(o);if(!detail||isValid(o.status)||!o.shipped_at||detail.shipment_confirmed)throw Error('这条订单没有待确认的历史出库');
   if(await d.prepare('SELECT 1 FROM order_conflicts WHERE scope=? AND order_key=?').bind(scope,key).first())throw Error('请先处理导入数据冲突');
