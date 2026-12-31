@@ -35,10 +35,10 @@ export default function OrderReview({orderLines,printJob,focusPrintCost=false,fo
  const waybillNotice=missingWaybill&&<section className="note-box"><h3>缺运单号，打包费无法计算</h3><p>在 ERP 核对实际运单号，再导出并重新导入这笔订单。运单号补齐后，系统会按现有规则计算打包费。</p>{onImportOrder&&<button type="button" className="button secondary" disabled={busy} onClick={onImportOrder}>导入订单</button>}</section>;
  if(isClosedReview(order)&&!conflict){
   const blocked=!!order.outbound_items||!!sourceDetails(order)?.shipment_confirmed;
-  const priorReturn=returns.some(r=>r.order_key===order.key);
+  const priorReturns=returns.filter(r=>r.order_key===order.key);
   return <div className="modal-form">{summary}
-   <ClosedReview key={order.key} order={order} parts={orderStocks} remaining={remaining} printed={wholePrint||choice?.status==='print'} blocked={blocked} priorReturn={priorReturn} busy={busy} onAction={onAction}/>
-   {sourceDetails(order)&&order.shipped_at&&!shipped&&!blocked&&!priorReturn&&<button className="button secondary" disabled={busy} onClick={()=>void onAction({...base,mode:'source_shipment'},'已按盘点时间处理出库。')}>确认实际发货，按盘点时间记录出库</button>}
+   <ClosedReview key={order.key} order={order} parts={orderStocks} remaining={remaining} printed={wholePrint||choice?.status==='print'} blocked={blocked} priorReturns={priorReturns} busy={busy} onAction={onAction}/>
+   {sourceDetails(order)&&order.shipped_at&&!shipped&&!blocked&&!priorReturns.length&&<button className="button secondary" disabled={busy} onClick={()=>void onAction({...base,mode:'source_shipment'},'已按盘点时间处理出库。')}>确认实际发货，按盘点时间记录出库</button>}
   </div>;
  }
  if(missingWaybill&&focusMissingWaybill)return <div className="modal-form">{summary}{waybillNotice}</div>;

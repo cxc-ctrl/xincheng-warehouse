@@ -1,6 +1,6 @@
 const {assert,sql,send,load,root,product,line,imported,qty,data,route}=require('./isolated-harness.cjs');
 const lib=name=>load(root+'/lib/'+name+'.ts');
-const {orderFingerprint}=lib('order-policy'),{deductionBasis}=lib('closed-review');
+const {orderFingerprint}=lib('order-policy'),{deductionBasis,returnBasis}=lib('closed-review');
 const {indexOrderFilters,pendingPrintCostLines}=lib('order-review-filters');
 const {buildFreightAnalysis,EMPTY_FREIGHT}=lib('freight-reconciliation');
 const {printBasis}=lib('printing');
@@ -77,5 +77,19 @@ const report=async id=>buildFreightAnalysis((await data()).orders,{...EMPTY_FREI
  assert.equal(pendingPrintCostLines(p.lines).size,0);
  assert.equal(sql.prepare("SELECT cost_cents FROM print_jobs WHERE order_id='p'").get().cost_cents,401);
  assert.equal(qty('S'),800);
+ const later={...make('prior','R',2),shipped_at:t+6000,source_updated_at:t+6500};await imported([later]);
+ const receipt=n=>({...review(later.key),mode:'return',note:'完好退回',at:t+8000,items:[{kind:'physical',code:'S',quantity:n}]});
+ await send(receipt(20));
+ await imported([{...later,status:'已关闭',source_updated_at:t+9000}]);
+ assert.equal(read(later.key).review,1);
+ const prev=sql.prepare('SELECT * FROM order_returns WHERE order_key=?').all(later.key);
+ const confirm={...review(later.key,'returned'),priorReturns:returnBasis(prev)};
+ await send({...confirm,priorReturns:'[]'},400);
+ await send({...confirm,outcome:'unmade'},400);
+ await send(confirm);assert.equal(read(later.key).review,0);assert.equal(qty('S'),620);
+ assert.equal(read(later.key).closed_return_ratio,0.1);
+ await Promise.all([send(receipt(10)),send(receipt(30))]);
+ assert.equal(qty('S'),660);assert.equal(read(later.key).closed_return_ratio,0.3);
+ assert.equal((await report('prior')).goods,280);
  console.log('PASS closed fulfillment: actual reversal, receipt, batch, attribution, reimport, count, print share');
 })().catch(e=>{console.error(e);process.exitCode=1});

@@ -16,3 +16,7 @@ export function notDispatched(o:OrderLine){
 export function deductionBasis(o:OrderLine,parts:ReadonlyArray<{order_key:string;stock_code:string;deducted_qty:number}>){
  return JSON.stringify([o.deducted_qty??0,parts.filter(s=>s.order_key===o.key&&s.deducted_qty>0).map(s=>[s.stock_code,s.deducted_qty]).sort()]);
 }
+
+export function returnBasis(rows:ReadonlyArray<import('./order-policy').OrderReturn>){
+ return JSON.stringify(rows.map(r=>JSON.stringify([r.kind,r.code,r.quantity,r.damaged??0,r.at])).sort());
+}

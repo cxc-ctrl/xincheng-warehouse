@@ -1,8 +1,8 @@
 "use client";
 import {useState} from 'react';
 import {chinaTime,type OrderLine,type OrderStock} from '../lib/model';
-import {orderFingerprint} from '../lib/order-policy';
-import {deductionBasis,outcomes,type Outcome} from '../lib/closed-review';
+import {orderFingerprint,type OrderReturn} from '../lib/order-policy';
+import {deductionBasis,returnBasis,outcomes,type Outcome} from '../lib/closed-review';
 import './closed-review.css';
 
 type Item={kind:'physical'|'product';code:string;unit:string;max:number};
@@ -23,7 +23,7 @@ function effect(outcome:Outcome,printed:boolean){
  if(outcome==='sent')return '保留出库和实际成本，仅退款也选此项。';
  return printed?'记录已收退货，保留打印成本，不增加现货。':'只将实际收到的完好商品入库。';
 }
-export function ClosedReview({order,parts,printed,remaining,busy,onAction,blocked,priorReturn}:{order:OrderLine;parts:OrderStock[];printed:boolean;remaining:Item[];busy:boolean;onAction:Save;blocked:boolean;priorReturn:boolean}){
+export function ClosedReview({order,parts,printed,remaining,busy,onAction,blocked,priorReturns}:{order:OrderLine;parts:OrderStock[];printed:boolean;remaining:Item[];busy:boolean;onAction:Save;blocked:boolean;priorReturns:OrderReturn[]}){
  const [choice,choose]=useState<Outcome>(),[note,setNote]=useState(''),[at,setAt]=useState(localTime);
  const [values,set]=useState<Record<string,string>>({});
  const items=remaining.filter(i=>i.max>0);
@@ -39,7 +39,14 @@ export function ClosedReview({order,parts,printed,remaining,busy,onAction,blocke
  }}>
   <h3>订单关闭待核实</h3>
   <p>{printed?'数码打印':'仓库现货'} · {original?'已扣 '+original:'未扣现货'}。请按实际发货情况选择，ERP 发货时间仅供参考。</p>
-  {priorReturn?<p role="alert">已有退货记录，请先核对出入库流水，避免重复回补。</p>:<>
+  {priorReturns.length?<section>
+   <p>已登记退货，请核对以下记录。确认后沿用原入库数量，不会再次回补库存。</p>
+   {priorReturns.map((r,i)=><p key={i}>{r.code} · 完好 {r.quantity} · 损坏 {r.damaged??0}</p>)}
+   <button type="button" className="button primary" disabled={busy||printed||!order.shipped_qty} onClick={()=>{
+    if(window.confirm(order.order_id+' · 按已有退货记录完成核实，不再入库？'))
+     void onAction({action:'order_review',mode:'closed',...payload(order,parts),printed,outcome:'returned',priorReturns:returnBasis(priorReturns)},'已按原退货记录核实，库存未重复回补。');
+   }}>按已有退货记录完成核实</button>
+  </section>:<>
   {blocked&&<p>已有手动出库或人工确认的发货记录。如未发货，请先核对原出库。</p>}
   <div className="closed-choices">{choices.map(id=>{
    const disabled=id==='printed'&&!printed||(['printed','unmade'].includes(id)?blocked:!order.shipped_qty)||id==='returned'&&!printed&&!items.length;

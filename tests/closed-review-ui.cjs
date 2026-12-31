@@ -13,7 +13,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||(require('node:fs').exis
  const app=createRoot(document.getElementById('root'));
  window.saves=[];
  const save=async b=>{window.saves.push(b);return true};
- window.show=mode=>app.render(mode==='batch'?<ClosedBatch rows={[base,stock]} parts={[]} busy={false} onAction={save}/>:<OrderReview key={mode} order={mode==='print'?base:stock} products={[{code:'B',name:'现货',unit:'份',stock_mode:'direct'}]} rules={[]} stocks={[]} returns={[]} busy={false} focusPrintCost={true} onAction={save}/>);
+ window.show=mode=>app.render(mode==='batch'?<ClosedBatch rows={[base,stock]} parts={[]} busy={false} onAction={save}/>:<OrderReview key={mode} order={mode==='print'?base:stock} products={[{code:'B',name:'现货',unit:'份',stock_mode:'direct'}]} rules={[]} stocks={[]} returns={mode==='prior'?[{order_key:'b',kind:'product',code:'B',quantity:1,at:123}]:[]} busy={false} focusPrintCost={true} onAction={save}/>);
  window.show('print');`,resolveDir:root,loader:'tsx'},bundle:true,write:false,loader:{'.css':'empty'},jsx:'automatic',define:{'process.env.NODE_ENV':'"production"'}});
  const browser=await chromium.launch({executablePath:process.env.CHROME_PATH||(process.platform==='win32'?'C:/Program Files/Google/Chrome/Application/chrome.exe':undefined),headless:true});
  try{
@@ -30,13 +30,17 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||(require('node:fs').exis
   await p.getByRole('radio',{name:/已发货、收到退货/}).check();assert(await save.isDisabled());
   await p.getByRole('spinbutton').fill('1');await save.click();
   assert.equal(await p.evaluate(()=>window.saves[1].items[0].quantity),1);
+  await p.evaluate(()=>window.show('prior'));
+  await p.getByRole('button',{name:'按已有退货记录完成核实'}).click();
+  assert.equal(await p.evaluate(()=>window.saves[2].outcome),'returned');
+  assert(await p.evaluate(()=>window.saves[2].priorReturns&&!window.saves[2].items));
   await p.evaluate(()=>window.show('batch'));
   await p.locator('summary').click();
   for(const c of await p.getByRole('checkbox').all())await c.check();
   await p.getByRole('combobox').selectOption('printed');
   const batch=p.getByRole('button',{name:'确认处理 2 条'});assert(await batch.isDisabled());
   await p.getByRole('combobox').selectOption('unmade');await batch.click();
-  assert.equal(await p.evaluate(()=>window.saves[2].lines.length),2);
+  assert.equal(await p.evaluate(()=>window.saves[3].lines.length),2);
   console.log('PASS closed review UI: print precedence, explicit selection, optional note, quantity, batch');
  }finally{await browser.close()}
 })().catch(e=>{console.error(e);process.exitCode=1});

@@ -245,7 +245,7 @@ export async function appendOrderReview(b:Record<string,any>,d:D1Database,scope:
  if(b.mode==='closed'){
   const result=await appendClosedDecision({...b,note:v.str(b.note??'',900)},o,d,scope,now,rid,ss,guard);
   if(!result.stockReturn){audit(result.note+' · 原实发 '+(o.shipped_qty??0)+' 份');return;}
-  b={...b,mode:'return',note:result.note};
+  b={...b,mode:'return',items:result.usePrior?[]:b.items,note:result.note};
  }
  if(b.mode==='not_shipped'){
   if(!['已关闭','已取消'].includes(o.status)||!o.review||sourceDetails(o)?.shipment_confirmed)throw Error('请刷新，当前明细不适用未发货核对');
@@ -302,14 +302,17 @@ export async function appendOrderReview(b:Record<string,any>,d:D1Database,scope:
   ss.push(d.prepare(`UPDATE ${table} SET quantity=quantity+CASE WHEN count_at<? THEN ? ELSE 0 END,updated_at=? WHERE scope=? AND code=? AND ${guard}`).bind(at,n,now,scope,code,scope,rid));
   if(n)ss.push(d.prepare(`INSERT INTO movements(scope,id,code,kind,type,delta,note,at,effective_at,reference,unit) SELECT ?,?,?,?,'退货入库',?,?,?,?,?,? WHERE ${guard}`).bind(scope,crypto.randomUUID(),code,kind,n,'订单 '+o.order_id+'；'+note+(at<=(stock.count_at??0)?'；不晚于盘点截止，数量已包含在盘点中':''),now,at,key,stock.unit,scope,rid));
  }
- if(entryItems.length&&(closingReturn||o.closed_outcome==='sent'||o.closed_outcome==='returned')){
+ if(closingReturn||entryItems.length&&(o.closed_outcome==='sent'||o.closed_outcome==='returned')){
   // Only prorate an order-line cost when every component was returned at the same ratio.
   const expected=actualItems??(await d.prepare('SELECT stock_code AS code,COALESCE(allocated_qty,?)*per_unit AS quantity FROM order_effective_rules WHERE scope=? AND order_key=?').bind(o.shipped_qty??0,scope,key).all<{code:string;quantity:number}>()).results;
   const totals=expected.length?expected:[{code:o.code,quantity:o.shipped_qty??0}];
-  const prev=(await d.prepare('SELECT code,sum(quantity) n FROM order_returns WHERE scope=? AND order_key=? GROUP BY code').bind(scope,key).all<{code:string;n:number}>()).results;
-  const ratios=totals.map(row=>((prev.find(x=>x.code===row.code)?.n??0)+(entryItems.find(x=>x.code===row.code)?.quantity??0))/row.quantity);
-  const ratio=ratios.every(r=>r===ratios[0]&&r>=0&&r<=1)?ratios[0]:null;
-  ss.push(d.prepare(`UPDATE orders SET closed_outcome='returned',closed_return_ratio=? WHERE scope=? AND key=? AND ${guard}`).bind(ratio,scope,key,scope,rid));
+  // Read all receipts inside this batch, after inserts, including concurrently committed returns.
+  ss.push(d.prepare(`WITH ratios AS (
+   SELECT 1.0*COALESCE((SELECT SUM(r.quantity) FROM order_returns r WHERE r.scope=? AND r.order_key=? AND r.code=json_extract(i.value,'$.code') AND r.kind=json_extract(i.value,'$.kind')),0)
+     /NULLIF(json_extract(i.value,'$.quantity'),0) AS ratio FROM json_each(?) i
+  ) UPDATE orders SET closed_outcome='returned',closed_return_ratio=(
+   SELECT CASE WHEN COUNT(ratio)=COUNT(*) AND MIN(ratio)=MAX(ratio) AND MIN(ratio) BETWEEN 0 AND 1 THEN MIN(ratio) END FROM ratios
+  ) WHERE scope=? AND key=? AND ${guard}`).bind(scope,key,JSON.stringify(totals.map(r=>({code:r.code,quantity:r.quantity,kind:'kind' in r?r.kind:expected.length?'physical':'product'}))),scope,key,scope,rid));
  }
  if(entryItems.length)appendEntryRecord(d,ss,scope,rid,guard,'退货入库',o.order_id,key,entryItems,note,String(b.operator||'仓库管理员'),at,now,batchReview?crypto.randomUUID():rid);
  ss.push(d.prepare(`UPDATE orders SET review=0,updated_at=? WHERE scope=? AND key=? AND ${guard}`).bind(now,scope,key,scope,rid));audit(note+(b.items.length?'；已登记实际退货入库。':'；本次无需库存回补。'));
