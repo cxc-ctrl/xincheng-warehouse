@@ -7,7 +7,7 @@ const {assert,sql,send,product,imported,data,line,qty}=require('./isolated-harne
  await send({action:'physical_product',new_product:true,product:{code:code+'-BOARD',name:'透明10cm数字贴（1～6）',unit:'张',cost:.5}});
  await send({action:'stock_rule',sales_codes:[code],items:[{stock_code:code+'-BOARD',per_unit:1}],at:Date.now()-5000});
  sql.prepare('update physical_stocks set quantity=2000,count_at=? where code=?').run(Date.now()-4000,code+'-BOARD');
- await imported([{...line(code,code,1),spec:'1～'+end,shipped_at:Date.now()+1000}]);
+ await imported([{...line(code,code,1),spec:'透明数字贴直径10厘米1～'+end+'各1个',shipped_at:Date.now()+1000}]);
  }
  assert.equal(qty('IN-BOARD'),1999);
  assert.equal(qty('OUT-BOARD'),2000);
@@ -16,6 +16,12 @@ const {assert,sql,send,product,imported,data,line,qty}=require('./isolated-harne
  assert.equal(d.products.find(p=>p.code==='OUT').supply_mode,'打印定制');
  assert.equal(d.products.find(p=>p.code==='IN').supply_mode,'现货');
  await send({action:'print_rule_save',rule:{id:'transparent-test',name:'透明10cm打印',material:'测试纸',per_sheet:12,print_cost:1.5,updated_at:0},assignments:[{code:'IN',rule_id:'transparent-test',updated_at:0,expected_rule_id:''}],previous_links:[]});
+ const condition=sql.prepare("SELECT * FROM warehouse_digit_conditions WHERE color='透明'").get();
+ await send({action:'warehouse_digit_condition',condition:{...condition,print_rule_id:'transparent-test'}});
+ await send({action:'review_print_recover'});
+ await send({action:'review_print_recover'});
+ assert.equal(sql.prepare("SELECT cost_cents FROM print_jobs WHERE order_id='OUT'").get().cost_cents,1950);
+ assert.equal(qty('OUT-BOARD'),2000);
  const at=Date.now()+1000;
  const order=(id,remarks={})=>({...line(id,'IN',1,'已发货',at),spec:'透明数字贴直径10厘米1～100各1个',shipped_at:at+200,source_updated_at:at,...remarks});
  const black=order('BLACK',{seller_remark:'黑圈黑字'});
@@ -26,12 +32,9 @@ const {assert,sql,send,product,imported,data,line,qty}=require('./isolated-harne
  assert.equal(qty('IN-BOARD'),1998,'only the black order deducts stock');
  for(const o of [buyer,seller]){
   const choice=d.digitFulfillments.find(x=>x.order_key===o.key),job=d.printJobs.find(x=>x.order_id===o.order_id);
-  assert.equal(choice.status,'pending');
-  assert.match(choice.reason,/建议整单打印/);
-  assert.equal(job,undefined);
-  const h=require('./isolated-harness.cjs');
-  await send({action:'confirm_print_line',key:o.key,shop:o.shop,order_id:o.order_id,basis:h.load(h.root+'/lib/printing.ts').printBasis([o]),choice_at:choice.updated_at});
-  assert.equal((await data()).printJobs.find(j=>j.order_id===o.order_id).cost_cents,1800);
+  assert.equal(choice.status,'print');
+  assert.equal(job.cost_cents,1350,'9 sheets at the linked rate');
+  assert.equal(job.cost_source,'rule');
  }
  await imported([{...black,buyer_remark:'改成红字',source_updated_at:at+500}]);
  d=await data();
@@ -49,7 +52,7 @@ const {assert,sql,send,product,imported,data,line,qty}=require('./isolated-harne
  const other=line('MIX-EXPLICIT','OTHER',1,'已发货',at);
  await imported([mixedExplicit,other]);
  d=await data();
- assert(!d.printJobs.some(x=>x.order_id==='MIX-EXPLICIT'));
+ assert.deepEqual(JSON.parse(d.printJobs.find(x=>x.order_id==='MIX-EXPLICIT').member_keys),[mixedExplicit.key]);
  assert.equal(qty('IN-BOARD'),1998);
  console.log('PASS transparent limits: inside deducts, outside held for printing, quantity untouched outside');
 })().catch(e=>{console.error(e);process.exitCode=1});

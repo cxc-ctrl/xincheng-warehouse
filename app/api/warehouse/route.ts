@@ -14,7 +14,7 @@ import {settleAutomaticPrintCosts} from '../../../lib/automatic-print-cost';
 import {importReadContext} from '../../../lib/import-read-context';
 import {IMPORT_CHUNK_SIZE,IMPORT_TRANSACTION_SIZE,markSharedOrderRemarks} from '../../../lib/import-limits';
 import {previewDigitRuleImport,appendDigitRuleImport} from '../../../lib/digit-rule-import';
-import {appendAutoPrintAccounting,recoverPendingPrint} from '../../../lib/print-accounting';
+import {appendAutoPrintAccounting,recoverPendingPrint,routeConditionalDigits} from '../../../lib/print-accounting';
 import {ASSOCIATION_ACTIONS,readAssociationRefresh} from '../../../lib/association-refresh';
 import {appendShopAction,readShopData,appendShopSnapshots,shopActionResponse} from '../../../lib/shop-actions';
 import {readDigitRuleExport} from '../../../lib/digit-rule-export';
@@ -94,6 +94,7 @@ async function orderResponse(d:D1Database,scope:string,b:Record<string,any>){
 async function refreshAutomaticCosts(d:D1Database,scope:string,b:Record<string,any>){
  if(b.action==='confirm_print_line'){await settleAutomaticPrintCosts(d,scope,[{shop:b.shop,order_id:b.order_id}]);return;}
  if(b.action==='import'){
+  await routeConditionalDigits(d,scope,b.lines);
   const recovered=b.final?await recoverPendingPrint(d,scope):[];
   await settleAutomaticPrintCosts(d,scope,[...b.lines,...recovered]);return;
  }
