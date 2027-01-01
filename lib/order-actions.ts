@@ -1,4 +1,5 @@
 import {appendClosedDecision} from './closed-review-actions';
+import {canCombineClose} from './closed-review';
 import {appendEntryRecord} from './inventory-entry-actions';
 import {sourceDetails,sourceNeedsReview,validateSource} from './order-sources';
 import {ignoredOrderCode,readImportIgnoreRules} from './order-scope';
@@ -227,23 +228,30 @@ export async function appendOrderReview(b:Record<string,any>,d:D1Database,scope:
  if(!o||v.str(b.fingerprint,12000)!==orderFingerprint(o))throw new Error('订单已变化，请刷新后核对');
  guardOrder(d,ss,scope,o,rid,guard);
  const audit=(note:string)=>ss.push(d.prepare(`INSERT INTO movements(scope,id,code,kind,type,delta,note,at,reference,unit) SELECT ?,?,?,'order','订单核对',0,?,?,?,'份' WHERE ${guard}`).bind(scope,crypto.randomUUID(),o.code,note,now,key,scope,rid));
- if(b.mode==='accept'||b.mode==='keep'){
+ const combined=b.mode==='accept_closed';
+ let closing=o;
+ if(combined||b.mode==='accept'||b.mode==='keep'){
   const c=await d.prepare('SELECT * FROM order_conflicts WHERE scope=? AND order_key=?').bind(scope,key).first<OrderConflict>();
   if(!c||c.created_at!==b.conflict_at||c.payload!==b.conflict_payload||c.fingerprint!==orderFingerprint(o))throw new Error('待核对数据已更新，请刷新');
   if(isOrderSkuMismatch(c))throw Error('请先确认正确的销售SKU，再处理该订单');
   ss.push(d.prepare(`SELECT CASE WHEN ${guard} AND NOT EXISTS(SELECT 1 FROM order_conflicts WHERE scope=? AND order_key=? AND payload=? AND created_at=?) THEN json('待核对数据已更新，请刷新') ELSE 1 END`).bind(scope,rid,scope,key,c.payload,c.created_at));
-  if(b.mode==='accept'){
+  if(combined||b.mode==='accept'){
+   if(combined&&!canCombineClose(o,c.payload))throw Error('订单发货信息有变化，请先单独核对本次数据');
    const accepted=JSON.parse(c.payload) as OrderLine;
+   if(combined)closing={...o,status:accepted.status,review:1,updated_at:now,source_details:accepted.source_details??o.source_details};
    await appendOrderImport(accepted,d,scope,now,rid,'人工核对',ss,guard,v,true);
   }
   ss.push(d.prepare(`DELETE FROM order_conflicts WHERE scope=? AND order_key=? AND ${guard}`).bind(scope,key,scope,rid));
   // The print eligibility check must see the resolution in this transaction.
-  await appendAutoPrintAccounting(d,scope,[b.mode==='accept'?JSON.parse(c.payload):o],now,rid,ss,guard,true);
-  audit((b.mode==='accept'?'采用本次订单数据':'保留原订单数据')+'；原数据 '+orderFingerprint(o)+'；待核对数据 '+c.payload);return;
+  await appendAutoPrintAccounting(d,scope,[b.mode==='keep'?o:JSON.parse(c.payload)],now,rid,ss,guard,true);
+  audit((b.mode==='keep'?'保留原订单数据':'采用本次订单数据')+'；原数据 '+orderFingerprint(o)+'；待核对数据 '+c.payload);
+  if(!combined)return;
+  ss.push(d.prepare(`SELECT CASE WHEN ${guard} AND NOT EXISTS(SELECT 1 FROM orders WHERE scope=? AND key=? AND status=? AND shipped_qty=? AND updated_at=?) THEN json('订单关闭状态或发货数量变化') END`).bind(scope,rid,scope,key,closing.status,o.shipped_qty,now));
+  b={...b,mode:'closed'};
  }
  const closingReturn=b.mode==='closed'&&b.outcome==='returned';
  if(b.mode==='closed'){
-  const result=await appendClosedDecision({...b,note:v.str(b.note??'',900)},o,d,scope,now,rid,ss,guard);
+  const result=await appendClosedDecision({...b,note:v.str(b.note??'',900)},closing,d,scope,now,rid,ss,guard,combined);
   if(!result.stockReturn){audit(result.note+' · 原实发 '+(o.shipped_qty??0)+' 份');return;}
   b={...b,mode:'return',items:result.usePrior?[]:b.items,note:result.note};
  }
@@ -278,7 +286,7 @@ export async function appendOrderReview(b:Record<string,any>,d:D1Database,scope:
   if(!await d.prepare('SELECT 1 FROM manual_outbound_links WHERE scope=? AND order_key=?').bind(scope,key).first())appendShipmentRebase(d,ss,scope,key,at,shipped,now,rid,guard);audit('补录实际发货时间：'+new Date(at).toISOString()+'；按实物盘点时间校正扣减。');return;
  }
  if(b.mode!=='return')throw new Error('不支持的核对操作');
- if(await d.prepare('SELECT order_key FROM order_conflicts WHERE scope=? AND order_key=?').bind(scope,key).first())throw new Error('请先处理订单数据冲突');
+ if(!combined&&await d.prepare('SELECT order_key FROM order_conflicts WHERE scope=? AND order_key=?').bind(scope,key).first())throw new Error('请先处理订单数据冲突');
  const note=v.str(b.note,1000);if(!note)throw new Error('请填写核对或退货说明');
  if(Array.isArray(b.items)&&b.items.length&&await d.prepare("SELECT 1 FROM print_jobs j WHERE scope=? AND shop=? AND order_id=? AND (accounting_mode='whole' OR EXISTS(SELECT 1 FROM json_each(j.member_keys) WHERE value=?))").bind(scope,o.shop,o.order_id,o.key).first())throw new Error('整单打印不回补现货库存，请只保存核对说明');
  if(!Array.isArray(b.items)||b.items.length>MAX_RECIPE_STOCKS)throw new Error('退货明细无效');
