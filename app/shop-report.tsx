@@ -1,5 +1,5 @@
 'use client';
-import {isXhsPlatform,filterSettlements,scopeProfit,settlementDate,type ReportScope,type ReportPeriod} from '../lib/shop-report-filters';
+import {settlementMonths,matchesReportScope,filterSettlements,scopeProfit,settlementDate,type ReportScope,type ReportPeriod} from '../lib/shop-report-filters';
 import {shopSummaries} from '../lib/shop-summary';
 import {Fragment,useMemo,useState} from 'react';
 import {Download} from 'lucide-react';
@@ -10,14 +10,17 @@ import {downloadXlsx} from '../lib/export-xlsx';
 import './shop-config.css';
 const yuan=(n:number|null)=>money(n==null?null:n/100);
 export default function ShopReport({orders,freightData,shopData,returnKeys=[]}:{orders:OrderLine[];freightData:FreightData;shopData:ShopData;returnKeys?:string[]}){
- const [month,setMonth]=useState(localDateTime().slice(0,7)),[team,setTeam]=useState<ReportScope>('company'),[shop,setShop]=useState(''),[search,setSearch]=useState(''),[expanded,setExpanded]=useState<string|null>(null);
+ const [selectedMonth,setMonth]=useState(''),[team,setTeam]=useState<ReportScope>('company'),[shop,setShop]=useState(''),[search,setSearch]=useState(''),[expanded,setExpanded]=useState<string|null>(null);
  const all=useMemo(()=>shopSettlements(orders,freightData,shopData,returnKeys),[orders,freightData,shopData,returnKeys]);
+ const current=localDateTime().slice(0,7);
+ const calendar=useMemo(()=>settlementMonths(all,current),[all,current]);
+ const month=calendar.options.includes(selectedMonth)?selectedMonth:calendar.latest;
  const [period,setPeriod]=useState<ReportPeriod>('month'),[start,setStart]=useState(localDateTime().slice(0,7)+'-01'),[end,setEnd]=useState(localDateTime().slice(0,10));
  const invalidRange=period==='range'&&(!start||!end||start>end);
  const periodLabel=period==='month'?month:period==='range'?start+'至'+end:'全部时间';
  const rows=useMemo(()=>filterSettlements(all,{scope:team,period,month,start,end,shop,search}),[all,team,period,month,start,end,shop,search]);
  const groups=useMemo(()=>shopSummaries(rows,team),[rows,team]),pending=rows.filter(r=>scopeProfit(r,team)==null).length;
- const shops=shopData.shopConfigs.filter(s=>team==='company'||(team==='xhs')===isXhsPlatform(s.platform));
+ const shops=shopData.shopConfigs.filter(s=>matchesReportScope(team,s.platform,s.kind));
  const total=(get:(r:SettlementRow)=>number|null)=>{const known=rows.map(get).filter((n):n is number=>n!=null);return known.length?known.reduce((n,x)=>n+x,0):null;};
  const stats:[string,number|null,string][]=[
   ['店铺净实收',total(r=>r.base.net),'已知订单净实收合计'],
@@ -36,11 +39,11 @@ export default function ShopReport({orders,freightData,shopData,returnKeys=[]}:{
  const change=()=>setExpanded(null);
  function exportRows(){downloadXlsx('店铺与供货结算_'+periodLabel,[{name:'店铺汇总',rows:[['平台','店铺编码','店铺名称','订单数','净实收（已知）','货品成本（已知）','打包费（已知）','快递费（已知）','当前口径毛利（已核算）','毛利待核对订单数'],...groups.map(g=>[g.platform,g.code,g.name,g.rows.length,...[g.net,g.goods,g.packing,g.freight,g.profit].map(v=>v.amount==null?null:v.amount/100),g.profit.missing])]},{name:'结算明细',rows:[['月份','发货归属日期','平台','ERP店铺编码','店铺名称','销售团队','供货团队','订单号','运单号','净实收','实际货品成本','实际打包费','实际快递费','加价比例%','参与加价费用','加价金额','内部结算总额','店铺毛利','供货方毛利','公司毛利','当前口径毛利','状态及原因'],...rows.map(r=>[r.base.month,settlementDate(r),r.base.lines[0].platform,r.base.shop,r.policy?.name,r.policy?.team,r.policy?.supplier_team,r.base.order_id,r.base.tracking.join('；'),...[r.base.net,r.base.goods,r.base.packing,r.base.freight].map(n=>n==null?null:n/100),r.policy?r.policy.rate_bps/100:null,r.policy?[r.policy.goods?'货品':'',r.policy.packing?'打包':'',r.policy.freight?'快递':''].filter(Boolean).join('＋'):'待配置',...[r.markup,r.settlement,r.shopProfit,r.supplierProfit,r.base.profit,scopeProfit(r,team)].map(n=>n==null?null:n/100),r.reason.join('；')||'已核算'])]}]);}
  return <section className="ba-panel"><header><div><h3>团队与供货结算</h3><p>公司口径使用实际成本；内部加价只用于团队分配，不重复计入公司收入。</p></div><button className="button secondary small" disabled={invalidRange} onClick={exportRows}><Download size={15}/>导出结算明细</button></header><div className="ba-pad">
-  <div className="shop-report-filters"><label>时间范围<select aria-label="结算时间范围" value={period} onChange={e=>{setPeriod(e.target.value as ReportPeriod);change();}}><option value="month">按月查看</option><option value="range">自定义日期</option><option value="all">全部时间</option></select></label>{period==='month'&&<label>归属月份<input aria-label="店铺结算月份" type="month" value={month} onChange={e=>{setMonth(e.target.value);change();}}/></label>}{period==='range'&&<><label>开始日期<input aria-label="结算开始日期" type="date" value={start} max={end||undefined} onChange={e=>{setStart(e.target.value);change();}}/></label><label>结束日期<input aria-label="结算结束日期" type="date" value={end} min={start||undefined} onChange={e=>{setEnd(e.target.value);change();}}/></label></>}<label>查看口径<select aria-label="结算团队筛选" value={team} onChange={e=>{
+  <div className="shop-report-filters"><label>时间范围<select aria-label="结算时间范围" value={period} onChange={e=>{setPeriod(e.target.value as ReportPeriod);change();}}><option value="month">按月查看</option><option value="range">自定义日期</option><option value="all">全部时间</option></select></label>{period==='month'&&<label>归属月份<select aria-label="店铺结算月份" value={month} onChange={e=>{setMonth(e.target.value);change();}}>{calendar.options.map(m=><option key={m} value={m}>{m.replace('-','年')}月</option>)}</select></label>}{period==='range'&&<><label>开始日期<input aria-label="结算开始日期" type="date" value={start} max={end||undefined} onChange={e=>{setStart(e.target.value);change();}}/></label><label>结束日期<input aria-label="结算结束日期" type="date" value={end} min={start||undefined} onChange={e=>{setEnd(e.target.value);change();}}/></label></>}<label>查看口径<select aria-label="结算团队筛选" value={team} onChange={e=>{
    const next=e.target.value as ReportScope;
    setTeam(next);
    const current=shopData.shopConfigs.find(s=>shopKey(s.platform,s.code)===shop);
-   if(current&&next!=='company'&&(next==='xhs')!==isXhsPlatform(current.platform))setShop('');
+   if(!current||!matchesReportScope(next,current.platform,current.kind))setShop('');
    change();
   }}><option value="company">公司整体</option><option value="own">现货团队</option><option value="supply">供货团队</option><option value="xhs">小红书</option></select></label><label>店铺<select aria-label="结算店铺筛选" value={shop} onChange={e=>{setShop(e.target.value);change();}}><option value="">全部店铺</option>{shops.map(s=><option key={s.id} value={shopKey(s.platform,s.code)}>{s.name} · {s.code}</option>)}</select></label><label>搜索<input aria-label="搜索店铺结算" placeholder="订单、SKU或运单号" value={search} onChange={e=>{setSearch(e.target.value);change();}}/></label></div>
   {invalidRange&&<p className="message error">请选择完整的起止日期，结束日期不能早于开始日期。</p>}

@@ -25,3 +25,26 @@ assert.deepEqual(filterSettlements(combined,{...f,scope:'xhs',shop:JSON.stringif
 assert.deepEqual(filterSettlements(combined,{...f,scope:'xhs',period:'month',month:'2026-11'}),[]);
 assert.equal(scopeProfit(xhsRows[0],'xhs'),100);
 console.log('PASS fixed scopes, independent XHS, unassigned isolation, single shop, inclusive China date boundaries, invalid ranges, legacy month and all-time filtering');
+
+const {settlementMonths}=load(path.join(root,'lib/shop-report-filters.ts'));
+const dec=row('own','D',0,'2026-12'),jan=row('own','E',0,'2027-01');
+const calendar=settlementMonths([dec,row('own','F',0,'2027-12'),row('own','G',0,'2024-09')],'2027-01');
+assert.equal(calendar.latest,'2026-12');
+assert.deepEqual(calendar.options.slice(0,2),['2027-01','2026-12']);
+assert(calendar.options.includes('2024-09')&&calendar.options.includes('2026-01'));
+assert(!calendar.options.includes('2027-12'));
+assert.equal(settlementMonths([dec,jan],'2027-01').latest,'2027-01');
+assert.equal(settlementMonths([],'2027-01').latest,'2027-01');
+assert.deepEqual(filterSettlements([dec,jan],{...f,period:'month',scope:'own',month:calendar.latest}),[dec]);
+console.log('PASS January rollover, prior years, future months excluded and December order visibility');
+
+const {matchesReportScope}=load(path.join(root,'lib/shop-report-filters.ts'));
+const ownCodes=['TB-FC','TB-FK','TB-YKD','PDD-XWWH','PDD-YTWH'];
+const configs=ownCodes.map(code=>({platform:code.split('-')[0],code,kind:'own'}));
+configs.push({platform:'TB',code:'TB-FMLS',kind:'supply'},{platform:'XHS',code:'XHS-1',kind:'own'});
+const options=scope=>configs.filter(s=>matchesReportScope(scope,s.platform,s.kind)).map(s=>s.code);
+assert.deepEqual(options('own'),ownCodes);
+assert.deepEqual(options('supply'),['TB-FMLS']);
+assert.deepEqual(options('xhs'),['XHS-1']);
+assert.equal(options('company').length,configs.length);
+console.log('PASS five own shops, separate supply and XHS options, all company shops');
