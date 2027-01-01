@@ -6,7 +6,7 @@ type Part={order_key:string;stock_code:string;deducted_qty:number;reset:number};
 type ClosedLine=OrderLine&{updated_at:number;reset:number};
 
 // Run in the same guarded batch as the order review and its receipt. No synthetic return.
-export async function appendClosedDecision(b:Record<string,any>,o:ClosedLine,d:D1Database,scope:string,now:number,rid:string,ss:D1PreparedStatement[],guard:string){
+export async function appendClosedDecision(b:Record<string,any>,o:ClosedLine,d:D1Database,scope:string,now:number,rid:string,ss:D1PreparedStatement[],guard:string,acceptInBatch=false){
  const outcome=b.outcome as Outcome;
  if(!isClosedReview(o)||!Object.hasOwn(outcomes,outcome)||o.closed_outcome)throw Error('关闭状态已变更或已经核实，请刷新');
  const key=o.key,unshipped=outcome==='unmade'||outcome==='printed';
@@ -21,7 +21,9 @@ export async function appendClosedDecision(b:Record<string,any>,o:ClosedLine,d:D
  AND NOT EXISTS(SELECT 1 FROM import_conflict_groups WHERE scope=x.scope AND order_key=x.key AND status='pending')
  ${usePrior?'':'AND NOT EXISTS(SELECT 1 FROM order_returns WHERE scope=x.scope AND order_key=x.key)'}
  ${unshipped?'AND NOT EXISTS(SELECT 1 FROM manual_outbound_links WHERE scope=x.scope AND order_key=x.key)':''}`;
- if(!await d.prepare(eligible).bind(scope,key,o.updated_at).first())throw Error('请先核实导入冲突、手动出库或已登记退货，不能重复处理');
+ // Combined reviews still have the old status and conflict until the batch runs.
+ // Always recheck the new state inside the transaction below.
+ if(!acceptInBatch&&!await d.prepare(eligible).bind(scope,key,o.updated_at).first())throw Error('请先核实导入冲突、手动出库或已登记退货，不能重复处理');
  ss.push(d.prepare(`SELECT CASE WHEN ${guard} AND NOT EXISTS(${eligible}) THEN json('核对记录已变化') ELSE 1 END`).bind(scope,rid,scope,key,o.updated_at));
  if(unshipped&&sourceDetails(o)?.shipment_confirmed)throw Error('已有人工确认的实发记录，请先核实出库');
  if(!unshipped&&!o.shipped_qty)throw Error('没有实发记录，请先确认实际出库');

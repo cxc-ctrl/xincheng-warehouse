@@ -18,12 +18,12 @@ function deducted(o:OrderLine,parts:OrderStock[]){
  return items;
 }
 function effect(outcome:Outcome,printed:boolean){
- if(outcome==='unmade')return '冲回本明细实际扣减，货品成本按 0 元计。';
+ if(outcome==='unmade')return printed?'这条打印成本按 0 元计，不回补现货。':'只冲回这条明细已扣的库存，货品成本按 0 元计。';
  if(outcome==='printed')return '保留打印成本，不回补现货。';
  if(outcome==='sent')return '保留出库和实际成本，仅退款也选此项。';
  return printed?'记录已收退货，保留打印成本，不增加现货。':'只将实际收到的完好商品入库。';
 }
-export function ClosedReview({order,parts,printed,remaining,busy,onAction,blocked,priorReturns}:{order:OrderLine;parts:OrderStock[];printed:boolean;remaining:Item[];busy:boolean;onAction:Save;blocked:boolean;priorReturns:OrderReturn[]}){
+export function ClosedReview({combined=false,order,parts,printed,remaining,busy,onAction,blocked,priorReturns}:{combined?:boolean;order:OrderLine;parts:OrderStock[];printed:boolean;remaining:Item[];busy:boolean;onAction:Save;blocked:boolean;priorReturns:OrderReturn[]}){
  const [choice,choose]=useState<Outcome>(),[note,setNote]=useState(''),[at,setAt]=useState(localTime);
  const [values,set]=useState<Record<string,string>>({});
  const items=remaining.filter(i=>i.max>0);
@@ -33,19 +33,16 @@ export function ClosedReview({order,parts,printed,remaining,busy,onAction,blocke
  return <form className="closed-review" onSubmit={e=>{
   e.preventDefault();
   if(!choice||busy||receive&&!incoming.length)return;
-  const detail=receive?incoming.map(i=>i.code+' × '+i.quantity).join('、'):choice==='unmade'&&original?'冲回 '+original:effect(choice,printed);
-  if(window.confirm([order.order_id,order.code,outcomes[choice],detail,'确认只处理这条明细？'].join('\n')))
-   void onAction({action:'order_review',mode:'closed',...payload(order,parts),printed,outcome:choice,note:note.trim(),...(receive?{items:incoming,at:chinaTime(at)}:{})},'已保存发货结果。'+effect(choice,printed));
+  void onAction({action:'order_review',mode:'closed',...payload(order,parts),printed,outcome:choice,note:note.trim(),...(receive?{items:incoming,at:chinaTime(at)}:{})},'已保存发货结果。'+effect(choice,printed));
  }}>
-  <h3>订单关闭待核实</h3>
+  <h3>{combined?'采用本次数据并核实发货':'订单关闭待核实'}</h3>
   <p>{printed?'数码打印':'仓库现货'} · {original?'已扣 '+original:'未扣现货'}。请按实际发货情况选择，ERP 发货时间仅供参考。</p>
   {priorReturns.length?<section>
    <p>已登记退货，请核对以下记录。确认后沿用原入库数量，不会再次回补库存。</p>
    {priorReturns.map((r,i)=><p key={i}>{r.code} · 完好 {r.quantity} · 损坏 {r.damaged??0}</p>)}
    <button type="button" className="button primary" disabled={busy||printed||!order.shipped_qty} onClick={()=>{
-    if(window.confirm(order.order_id+' · 按已有退货记录完成核实，不再入库？'))
-     void onAction({action:'order_review',mode:'closed',...payload(order,parts),printed,outcome:'returned',priorReturns:returnBasis(priorReturns)},'已按原退货记录核实，库存未重复回补。');
-   }}>按已有退货记录完成核实</button>
+    void onAction({action:'order_review',mode:'closed',...payload(order,parts),printed,outcome:'returned',priorReturns:returnBasis(priorReturns)},'已按原退货记录核实，库存未重复回补。');
+   }}>{combined?'采用本次数据并沿用已有退货记录':'按已有退货记录完成核实'}</button>
   </section>:<>
   {blocked&&<p>已有手动出库或人工确认的发货记录。如未发货，请先核对原出库。</p>}
   <div className="closed-choices">{choices.map(id=>{
@@ -58,7 +55,7 @@ export function ClosedReview({order,parts,printed,remaining,busy,onAction,blocke
   {receive&&<>{items.map(i=><label key={i.kind+i.code}>{i.code} · 最多 {i.max} {i.unit}<input type="number" min="0" max={i.max} step="1" value={values[i.kind+i.code]??''} onChange={e=>set({...values,[i.kind+i.code]:e.target.value})}/></label>)}
    <label>实际收货时间<input required type="datetime-local" step="1" value={at} onChange={e=>setAt(e.target.value)}/></label></>}
   <label>说明（选填）<input maxLength={900} value={note} onChange={e=>setNote(e.target.value)}/></label>
-  <div className="modal-actions"><button className="button primary" disabled={busy||!choice||receive&&!incoming.length}>确认核对结果</button></div>
+  <div className="modal-actions"><button className="button primary" disabled={busy||!choice||receive&&!incoming.length}>{combined?'采用本次数据并确认结果':'确认核对结果'}</button></div>
   </>}
  </form>;
 }

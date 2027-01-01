@@ -1,6 +1,6 @@
 "use client";
 import {ClosedReview} from './closed-review';
-import {isClosedReview} from '../lib/closed-review';
+import {canCombineClose,isClosedReview} from '../lib/closed-review';
 import {sourceDetails,sourceReviewText} from '../lib/order-sources';
 import {describeOrderConflict} from '../lib/order-conflict-review';
 import OrderConflictNotice from './order-conflict-notice';
@@ -31,6 +31,7 @@ export default function OrderReview({orderLines,printJob,focusPrintCost=false,fo
  const items=(wholePrint||choice?.status==='print')?[]:order.outbound_items?order.outbound_items.map(i=>({...i,unit:i.unit??'份',max:shipped?i.quantity:0})):p?.stock_mode==='recipe'?selected.filter(r=>r.sales_code===order.code).map(r=>({code:r.stock_code,kind:'physical' as const,unit:stocks.find(s=>s.code===r.stock_code)?.unit??'张',max:('quantity' in r&&typeof r.quantity==='number'?r.quantity:shipped*r.per_unit)})):p?[{code:p.code,kind:'product' as const,unit:p.unit,max:shipped}]:[];
  const remaining=items.map(i=>({...i,max:Math.max(0,i.max-returns.filter(r=>r.order_key===order.key&&r.kind===i.kind&&r.code===i.code).reduce((n,r)=>n+r.quantity+(r.damaged??0),0))}));
  const conflictReview=conflict?describeOrderConflict(order,conflict):null;
+ const combined=!!conflict&&conflictReview?.category==='conflict_after_sale'&&canCombineClose(order,conflict.payload);
  const summary=<div className="selected-sku"><ProductImages product={p||{name:order.title}}/><div><strong>{p?.name||order.title||order.code}</strong><code>{order.code||'未填编码'}</code><small>订单 {order.order_id} · {order.shop}</small></div></div>;
  const waybillNotice=missingWaybill&&<section className="note-box"><h3>缺运单号，打包费无法计算</h3><p>在 ERP 核对实际运单号，再导出并重新导入这笔订单。运单号补齐后，系统会按现有规则计算打包费。</p>{onImportOrder&&<button type="button" className="button secondary" disabled={busy} onClick={onImportOrder}>导入订单</button>}</section>;
  if(isClosedReview(order)&&!conflict){
@@ -71,7 +72,18 @@ export default function OrderReview({orderLines,printJob,focusPrintCost=false,fo
   {(wholePrint||automatic||!choice||!!conflict)&&<button className="button secondary" disabled={busy} onClick={markWorkOrder}>工单定制 · 整单忽略</button>}
   {!conflict&&!wholePrint&&!automatic&&!order.outbound_items&&<details className="print-transfer-section" open={showReplacement} onToggle={e=>setShowReplacement(e.currentTarget.open)}><summary>换款发货 / 确认实际发货款式</summary>{showReplacement&&<ReplacementShipment order={order} products={products} busy={busy} onAction={onAction}/>}</details>}
   {order.outbound_items&&<p className="note-box">已按实发登记 · {order.outbound_items.map(i=>(i.name||i.code)+' × '+i.quantity+' '+(i.unit??'')).join('、')}</p>}
-  {conflict&&conflictReview?<><OrderConflictNotice review={conflictReview}/><p className="note-box">系统暂时保留原订单。请核对以下变化，再选择保留原数据或采用本次数据。</p><div className="table-scroll"><table><thead><tr><th>变化项目</th><th>已保存</th><th>本次导入</th><th>需要核对什么</th></tr></thead><tbody>{conflictReview.changes.map(c=><tr key={c.field}><td>{c.field}</td><td>{c.before}</td><td>{c.after}</td><td>{c.check}</td></tr>)}</tbody></table></div>{conflictReview.category==='conflict_after_sale'&&<p className="message">采用关闭或取消状态不会自动回补库存。实际收到退货后，再登记退货入库；未收到实物可在核对说明中记录。</p>}<div className="modal-actions"><button className="button secondary" disabled={busy} onClick={()=>void onAction({...base,mode:'keep',conflict_at:conflict.created_at,conflict_payload:conflict.payload},'已保留原订单。')}>保留原订单</button><button className="button primary" disabled={busy} onClick={()=>void onAction({...base,mode:'accept',conflict_at:conflict.created_at,conflict_payload:conflict.payload},'已采用核对后的订单数据。实际退货请继续单独登记。')}>采用本次数据</button></div></>:<>
+  {conflict&&conflictReview?<><OrderConflictNotice review={conflictReview}/>
+   <p className="note-box">{combined?'核对导入变化后，直接选择实际发货结果。两项会一起保存，未收到退货无需入库。':'系统暂时保留原订单。请核对以下变化，再选择保留原数据或采用本次数据。'}</p>
+   <div className="table-scroll"><table><thead><tr><th>变化项目</th><th>已保存</th><th>本次导入</th><th>需要核对什么</th></tr></thead><tbody>{conflictReview.changes.map(c=><tr key={c.field}><td>{c.field}</td><td>{c.before}</td><td>{c.after}</td><td>{c.check}</td></tr>)}</tbody></table></div>
+   {combined?<ClosedReview combined key={order.key+':'+conflict.created_at} order={order} parts={orderStocks} remaining={remaining}
+     printed={wholePrint||choice?.status==='print'} blocked={!!order.outbound_items||!!sourceDetails(order)?.shipment_confirmed}
+     priorReturns={returns.filter(r=>r.order_key===order.key)} busy={busy}
+     onAction={(body,message)=>onAction({...body,mode:'accept_closed',conflict_at:conflict.created_at,conflict_payload:conflict.payload},'已采用本次数据。'+message)}/>
+    :conflictReview.category==='conflict_after_sale'&&<p className="message">发货信息还需单独确认。采用关闭或取消状态不会自动回补库存。</p>}
+   <div className="modal-actions">
+    <button className="button secondary" disabled={busy} onClick={()=>void onAction({...base,mode:'keep',conflict_at:conflict.created_at,conflict_payload:conflict.payload},'已保留原订单。')}>保留原订单</button>
+    <button className={combined?'button secondary':'button primary'} disabled={busy} onClick={()=>void onAction({...base,mode:'accept',conflict_at:conflict.created_at,conflict_payload:conflict.payload},combined?'已采用本次数据，请稍后核实发货。':'已采用核对后的订单数据。实际退货请继续单独登记。')}>{combined?'仅采用数据，稍后核实':'采用本次数据'}</button>
+   </div></>:<>
    {wholePrint&&!automatic?<PrintTransferForm lines={allLines} job={printJob} hasDeductions={deducted} busy={busy} onAction={onAction}/>:wholePrint?<p className="print-notice">{automatic?"这条商品已有打印核算记录；同单现货照常管理库存。":"这张历史订单全部商品已转打印。"}请在左侧“数码打印”录入或编辑实际成本，打印商品不回补现货库存。</p>:automatic?<p className="print-notice">此订单包含单独核算的打印商品；当前现货商品继续正常扣库存与核对。</p>:<details className="print-transfer-section"><summary>整单转打印（包含这张订单的全部商品）</summary><PrintTransferForm lines={allLines} job={printJob} hasDeductions={deducted} busy={busy} onAction={onAction}/></details>}
    {canEnterStockCost&&stockCostForm}
    {!wholePrint&&!automatic&&<DigitFulfillmentPanel orderStocks={orderStocks} onWorkOrder={markWorkOrder} onArrangePrint={()=>void onAction({action:"print_transfer",shop:order.shop,order_id:order.order_id,basis:printBasis(allLines),updated_at:0,quick:true,note:allLines.map(o=>[o.title,o.spec,o.seller_remark,o.buyer_remark].filter(Boolean).join(" · ")).join("；").slice(0,1000)||"整单安排仓库打印"},"已整单安排打印，保留销量，不扣现货库存。")} order={order} choice={choice} variants={variants} stocks={stocks} rules={rules} products={products} busy={busy} onAction={onAction}/>} {!wholePrint&&cutoff!=null&&<section><h3>核对盘点前后的发货</h3><p>这条订单在盘点截止时刻或之前下单，但 ERP 未提供发货时间。请确认发货是否已包含在 {time(cutoff)} 的盘点结果中。</p><button className="button secondary" disabled={busy} onClick={()=>void onAction({...base,mode:'included'},'已确认发货包含在盘点结果中，不额外扣减。')}>发货已包含在盘点数量中</button><form onSubmit={e=>{e.preventDefault();void onAction({...base,mode:'shipment',shipped_at:chinaTime(shipAt)},'已按实际发货时间校正库存。');}}><label>实际发货时间<input required type="datetime-local" step="1" value={shipAt} onChange={e=>setShipAt(e.target.value)} disabled={busy}/></label><button className="button primary" disabled={busy||!shipAt}>保存发货时间并校正扣减</button></form></section>}

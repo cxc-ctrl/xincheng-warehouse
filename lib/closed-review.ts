@@ -10,6 +10,19 @@ export type Outcome=keyof typeof outcomes;
 export function isClosedReview(o:OrderLine){
  return o.review===1&&['已关闭','已取消'].includes(o.status);
 }
+// Apply a status change and a shipment decision together only when the
+// original shipment still describes the incoming line.
+export function canCombineClose(o:OrderLine,payload:string){
+ let n:OrderLine;
+ try{n=JSON.parse(payload);}catch{return false;}
+ return !!n&&['已发货','已完成'].includes(o.status)&&['已关闭','已取消'].includes(n.status)
+  &&!o.closed_outcome&&o.review!==1&&o.quantity>0&&o.shipped_qty===o.quantity
+  &&n.key===o.key&&n.order_id===o.order_id&&n.shop===o.shop&&n.code===o.code
+  &&n.quantity===o.quantity&&n.order_time===o.order_time&&n.spec===o.spec
+  &&(n.shipped_at==null||n.shipped_at===o.shipped_at)
+  &&(n.buyer_remark==null||n.buyer_remark===(o.buyer_remark??''))
+  &&(n.seller_remark==null||n.seller_remark===(o.seller_remark??''));
+}
 export function notDispatched(o:OrderLine){
  return o.closed_outcome==='unmade'||o.closed_outcome==='printed';
 }
