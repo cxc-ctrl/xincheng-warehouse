@@ -27,6 +27,47 @@ const get=c=>sql.prepare("SELECT * FROM physical_stocks WHERE scope='isolated' A
  stock('SHEETS',1,'张');const sheets=profile('100-stickers',10,{pack_qty:100,pack_unit:'贴'});sku(sheets,[['SHEETS',2]]);assert.equal((await request([sheets])).physicalCosts.changes[0].next,5);
  stock('ZERO',1);const zero=profile('ZERO-SKU',0);sku(zero,[['ZERO',50]]);await request([zero]);assert.equal(get('ZERO').cost,0);
  stock('MULTI');stock('COMPONENT');const multi=profile('BUNDLE',10);sku(multi,[['MULTI',10],['COMPONENT',20]]);result=(await request([multi])).physicalCosts;assert.equal(result.changes.length,0);assert.ok(result.skipped.every(x=>x.warning));
+ // Only single-component SKUs set a price. A mix checks all proposed prices
+ // together, even when its single-component SKUs were not in this request.
+ const mixed=(code,cost,links,qty=links.reduce((sum,[,q])=>sum+q,0))=>{
+  const v=profile(code,cost,{pack_unit:'贴',pack_qty:qty});sku(v,links);return v;
+ };
+ const four=['A','B','C','D'];
+ for(const code of four){stock(code,.0229);sku(profile(code+'-5',.15),[[code,5]]);}
+ const mix=mixed('FOUR',.6,four.map(c=>[c,5]));
+ const oldRules=sql.prepare('SELECT * FROM stock_rules').all();
+ result=(await request([mix])).physicalCosts;
+ assert.equal(result.changes.length,4);assert.deepEqual(result.skipped,[]);
+ for(const c of four){assert.equal(get(c).cost,.03);assert.equal(get(c).quantity,104175);}
+ assert.equal((await request([mix])).physicalCosts.unchanged.length,4);
+ assert.deepEqual(sql.prepare('SELECT * FROM stock_rules').all(),oldRules);
+ stock('E',.1);stock('F',.1);
+ const e=profile('E-10',2);sku(e,[['E',10]]);sku(profile('F-10',3),[['F',10]]);
+ const different=mixed('DIFFERENT',1.3,[['E',2],['F',3]]);
+ result=(await request([different])).physicalCosts;
+ assert.equal(result.changes.length,2);assert.equal(get('E').cost,.2);assert.equal(get('F').cost,.3);
+ stock('G',0);stock('H',.4);
+ const known=mixed('KNOWN',.8,[['G',3],['H',2]]);
+ assert.equal((await request([known])).physicalCosts.unchanged.length,2);
+ stock('I',null);stock('J',.1);
+ const missingUnit=mixed('MISSING-UNIT',.2,[['I',1],['J',1]]);
+ assert.equal((await request([missingUnit])).physicalCosts.skipped.filter(x=>x.warning).length,2);
+ assert.equal(get('I').cost,null);
+ const wrong=mixed('WRONG',1,[['E',2],['F',3]]);
+ result=(await request([wrong])).physicalCosts;
+ assert.ok(result.skipped.length===2&&result.skipped.every(x=>x.warning&&x.reason.includes('1.3')));
+ const badQty=mixed('BAD-QTY',.8,[['G',3],['H',2]],6);
+ assert.match((await request([badQty])).physicalCosts.skipped[0].reason,/扣减总数/);
+ // A second mix cannot leave an unverified partial cost change behind.
+ stock('K',.3);sku(profile('K-5',2),[['K',5]]);
+ const overlapping=mixed('OVERLAP',.6,[['E',1],['K',1]]);
+ result=(await request([overlapping])).physicalCosts;
+ assert.equal(result.changes.length,0);assert.equal(get('K').cost,.3);
+ // A change to a component outside this request also invalidates the snapshot.
+ const {syncPhysicalCosts:reconcile}=load(root+'/lib/product-sync-costs.ts');
+ const concurrent={prepare:db.prepare,batch:async ss=>{sql.prepare("UPDATE physical_stocks SET cost=.05 WHERE code='D'").run();return db.batch(ss);}};
+ await assert.rejects(()=>reconcile(concurrent,'isolated',{request_id:'race-mix',variants:[profile('A-5',.15)]},100));
+ assert.equal(sql.prepare("SELECT count(*) n FROM receipts WHERE id='race-mix'").get().n,0);
  stock('DIGIT');const digit=profile('DIGIT-SKU',8);sku(digit,[['DIGIT',10]]);
  sql.prepare('INSERT INTO digit_stock_variants(scope,base_code,color,stock_code,size,start,end,available_end) VALUES(?,?,?,?,?,?,?,?)').run('isolated','DIGIT','白','DIGIT-W',10,1,100,100);
  result=(await request([digit])).physicalCosts;assert.equal(result.changes.length,0);assert.match(result.skipped[0].reason,/数字贴/);assert.equal(get('DIGIT').cost,.0588);
