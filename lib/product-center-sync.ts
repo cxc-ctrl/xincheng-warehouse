@@ -3,6 +3,7 @@ import {transparentDigitColor} from './transparent-digit-color';
 import {readDigitConditions,guardDigitConditions} from './warehouse-digit-conditions';
 import {prepareAutoStocks,guardAutoStocks} from './product-sync-auto-stock';
 import {appendAutoPrintAccounting} from './print-accounting';
+import {keepDigitPrintOnSync} from './sync-digit-print';
 import {appendObsoletePrintRuleCleanup} from './print-rule-lifecycle';
 import {readRemarkRules,guardRemarkRules} from './digit-remark-actions';
 import {AUTO_COST,FIXED_COST,priceNumber,stockPrice} from './cost-pricing';
@@ -95,6 +96,7 @@ export async function appendProductSync(b:Obj,d:DB,scope:string,now:number,rid:s
   if(v.print_rule_code)ss.push(d.prepare(`INSERT INTO print_rule_links(scope,code,rule_id,updated_at) SELECT ?,?,?,? WHERE ${guard} ON CONFLICT(scope,code) DO UPDATE SET rule_id=excluded.rule_id,per_pack_override=NULL,updated_at=excluded.updated_at`).bind(scope,v.sku,'pc:'+v.print_rule_code,now,scope,rid));
  }
  const affected=(await d.prepare('SELECT DISTINCT shop,order_id FROM orders WHERE scope=? AND code IN(SELECT value FROM json_each(?))').bind(scope,JSON.stringify(body.variants.map(v=>v.sku))).all<{shop:string;order_id:string}>()).results;
+ await keepDigitPrintOnSync(d,scope,body.variants,now,rid,ss,guard);
  await appendAutoPrintAccounting(d,scope,affected,now,rid,ss,guard);
  // Only rules replaced by this batch are candidates; never sweep unrelated drafts.
  const incomingIds=new Set(body.warehouse_config.print_rules.map((r:Obj)=>'pc:'+r.code));
